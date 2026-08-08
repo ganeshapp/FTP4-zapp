@@ -45,3 +45,11 @@ flutter_launcher_icons:
     generate: true
     image_path: "assets/icon/app_icon.png"
   image_path: "assets/icon/app_icon.png"
+
+# The real desktop_webview_window's Linux native code fails to compile against
+# current WebKitGTK, and FTP4 never opens a desktop webview (Linux OAuth uses
+# the loopback / paste-the-code flow). The stub answers isWebviewAvailable()
+# with false and ships no native code. See third_party/desktop_webview_window_stub.
+dependency_overrides:
+  desktop_webview_window:
+    path: third_party/desktop_webview_window_stub
