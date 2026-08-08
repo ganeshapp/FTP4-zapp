@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0e1626"/>
+      <stop offset="1" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#3b82f6"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <path d="M 540 110 L 320 500 L 458 500 L 418 730 L 672 372 L 520 372 Z" fill="url(#bolt)"/>
+  <text x="512" y="885" text-anchor="middle" font-family="Helvetica Neue, Arial, sans-serif" font-weight="800" font-size="148" fill="#ffffff" letter-spacing="8">FTP4</text>
+</svg>

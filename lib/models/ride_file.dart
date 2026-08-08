@@ -1,0 +1,140 @@
+import 'dart:math';
+
+/// A single interval block in a structured %FTP workout.
+class BikeInterval {
+  final int durationSeconds;
+  final double startFtpPct;
+  final double endFtpPct;
+  final int? cadenceTargetRpm;
+  final String type;
+
+  const BikeInterval({
+    required this.durationSeconds,
+    required this.startFtpPct,
+    double? endFtpPct,
+    this.cadenceTargetRpm,
+    this.type = 'active',
+  }) : endFtpPct = endFtpPct ?? startFtpPct;
+
+  /// Linearly interpolate %FTP at a given fraction (0.0 = start, 1.0 = end).
+  double pctAt(double t) =>
+      startFtpPct + (endFtpPct - startFtpPct) * t.clamp(0.0, 1.0);
+
+  /// Average %FTP over the block (used for zone-colored previews).
+  double get avgPct => (startFtpPct + endFtpPct) / 2;
+
+  /// Highest %FTP touched by the block.
+  double get maxPct => max(startFtpPct, endFtpPct);
+}
+
+/// A single point along a GPX route.
+class GpxPoint {
+  final double lat;
+  final double lon;
+  final double elevation;
+  final double cumulativeDistanceM;
+
+  const GpxPoint({
+    required this.lat,
+    required this.lon,
+    required this.elevation,
+    required this.cumulativeDistanceM,
+  });
+}
+
+/// Parsed ride file — either a structured workout (JSON) or a route (GPX).
+class RideFile {
+  final String name;
+  final String displayName;
+  final bool isRoute;
+
+  /// Non-null for structured workouts.
+  final List<BikeInterval>? intervals;
+
+  /// Non-null for GPX routes.
+  final List<GpxPoint>? gpxPoints;
+
+  /// Smoothed elevation values aligned to [gpxPoints]
+  /// (used ONLY for grade commands, never for telemetry altitude).
+  final List<double>? smoothedElevations;
+
+  const RideFile({
+    required this.name,
+    required this.displayName,
+    required this.isRoute,
+    this.intervals,
+    this.gpxPoints,
+    this.smoothedElevations,
+  });
+
+  /// Total planned duration for structured workouts.
+  int get totalDurationSeconds =>
+      intervals?.fold<int>(0, (sum, i) => sum + i.durationSeconds) ?? 0;
+
+  /// Total route distance for GPX.
+  double get totalDistanceM =>
+      (gpxPoints != null && gpxPoints!.isNotEmpty)
+          ? gpxPoints!.last.cumulativeDistanceM
+          : 0;
+
+  /// Haversine distance between two GPS coordinates in meters.
+  static double haversine(double lat1, double lon1, double lat2, double lon2) {
+    const R = 6371000.0;
+    final dLat = _rad(lat2 - lat1);
+    final dLon = _rad(lon2 - lon1);
+    final a = sin(dLat / 2) * sin(dLat / 2) +
+        cos(_rad(lat1)) * cos(_rad(lat2)) * sin(dLon / 2) * sin(dLon / 2);
+    return R * 2 * atan2(sqrt(a), sqrt(1 - a));
+  }
+
+  static double _rad(double deg) => deg * pi / 180;
+
+  /// Interpolate raw elevation (meters) along the route for a given distance.
+  double? interpolateElevation(double distanceM) {
+    if (gpxPoints == null || gpxPoints!.length < 2) return null;
+    final pts = gpxPoints!;
+
+    if (distanceM <= 0) return pts.first.elevation;
+    if (distanceM >= pts.last.cumulativeDistanceM) {
+      return pts.last.elevation;
+    }
+
+    for (var i = 0; i < pts.length - 1; i++) {
+      if (pts[i + 1].cumulativeDistanceM >= distanceM) {
+        final segLen =
+            pts[i + 1].cumulativeDistanceM - pts[i].cumulativeDistanceM;
+        if (segLen <= 0) return pts[i].elevation;
+        final t = (distanceM - pts[i].cumulativeDistanceM) / segLen;
+        return pts[i].elevation +
+            (pts[i + 1].elevation - pts[i].elevation) * t;
+      }
+    }
+    return pts.last.elevation;
+  }
+
+  /// Interpolate virtual lat/lon position along the route for a given
+  /// distance. Holds the last position when the distance runs past the end.
+  (double lat, double lon)? interpolatePosition(double distanceM) {
+    if (gpxPoints == null || gpxPoints!.length < 2) return null;
+    final pts = gpxPoints!;
+
+    if (distanceM <= 0) return (pts.first.lat, pts.first.lon);
+    if (distanceM >= pts.last.cumulativeDistanceM) {
+      return (pts.last.lat, pts.last.lon);
+    }
+
+    for (var i = 0; i < pts.length - 1; i++) {
+      if (pts[i + 1].cumulativeDistanceM >= distanceM) {
+        final segLen =
+            pts[i + 1].cumulativeDistanceM - pts[i].cumulativeDistanceM;
+        if (segLen <= 0) return (pts[i].lat, pts[i].lon);
+        final t = (distanceM - pts[i].cumulativeDistanceM) / segLen;
+        return (
+          pts[i].lat + (pts[i + 1].lat - pts[i].lat) * t,
+          pts[i].lon + (pts[i + 1].lon - pts[i].lon) * t,
+        );
+      }
+    }
+    return (pts.last.lat, pts.last.lon);
+  }
+}
