@@ -1,4 +1,3 @@
-import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,7 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../providers/ble_provider.dart';
 import '../providers/settings_provider.dart';
 import '../services/ble_service.dart';
-import '../services/strava_service.dart';
+import '../widgets/metric_info.dart';
 import 'about_screen.dart';
 import 'device_pairing_screen.dart';
 
@@ -19,154 +18,6 @@ class SettingsScreen extends ConsumerStatefulWidget {
 }
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
-  bool _stravaLinked = false;
-  bool _checkingStrava = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _checkStrava();
-  }
-
-  Future<void> _checkStrava() async {
-    final linked = await StravaService.isLinked;
-    if (!mounted) return;
-    setState(() {
-      _stravaLinked = linked;
-      _checkingStrava = false;
-    });
-  }
-
-  Future<void> _toggleStrava(bool enable) async {
-    if (enable) {
-      try {
-        final success = await StravaService.launchOAuth();
-        if (mounted) setState(() => _stravaLinked = success);
-        if (mounted && !success) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Strava authorization failed. Please try again.'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-      } catch (e) {
-        // Linux fallback: custom-scheme/loopback callbacks can fail there;
-        // offer the paste-the-code flow (unless credentials are missing).
-        if (mounted &&
-            Platform.isLinux &&
-            !e.toString().contains('credentials')) {
-          await _pasteCodeFlow();
-        } else if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('$e'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-      }
-    } else {
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: const Color(0xFF2C2C2C),
-          title: const Text('Unlink Strava?'),
-          content: const Text('You can re-link at any time.'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              style: FilledButton.styleFrom(backgroundColor: Colors.red),
-              child: const Text('Unlink'),
-            ),
-          ],
-        ),
-      );
-      if (confirm == true) {
-        await StravaService.clearTokens();
-        setState(() => _stravaLinked = false);
-      }
-    }
-  }
-
-  /// Manual paste-the-code fallback: open the authorize URL in the browser
-  /// (redirect_uri=http://localhost) and let the user paste the `code`
-  /// query parameter back into the app.
-  Future<void> _pasteCodeFlow() async {
-    await launchUrl(
-      StravaService.authorizationUrl(redirectUri: 'http://localhost'),
-      mode: LaunchMode.externalApplication,
-    );
-    if (!mounted) return;
-
-    final controller = TextEditingController();
-    final code = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF2C2C2C),
-        title: const Text('Paste Strava code'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text(
-              'After authorizing in the browser you land on a localhost '
-              'page. Copy the "code" value from its address bar and paste '
-              'it here.',
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              decoration: InputDecoration(
-                hintText: 'code',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('Link'),
-          ),
-        ],
-      ),
-    );
-    if (code == null || code.isEmpty) return;
-
-    try {
-      final ok = await StravaService.exchangeCode(code,
-          redirectUri: 'http://localhost');
-      if (mounted) {
-        setState(() => _stravaLinked = ok);
-        if (!ok) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Code exchange failed. Please try again.'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$e'), backgroundColor: Colors.red),
-        );
-      }
-    }
-  }
-
   Future<void> _editFtp() async {
     final settings = ref.read(settingsProvider);
     final result = await _showNumberInput(
@@ -277,56 +128,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           child: Row(
             children: [
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'FTP',
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white38,
-                        letterSpacing: 1,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${settings.ftpW} W',
-                      style: GoogleFonts.inter(
-                        fontSize: 28,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ],
+                child: _HeroMetric(
+                  label: 'FTP',
+                  value: '${settings.ftpW} W',
+                  valueColor: Colors.white,
+                  alignment: CrossAxisAlignment.start,
+                  infoKey: MetricInfo.ftp,
                 ),
               ),
               Container(width: 1, height: 44, color: Colors.white12),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(
-                      'W/KG',
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white38,
-                        letterSpacing: 1,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      settings.wPerKg != null
-                          ? settings.wPerKg!.toStringAsFixed(2)
-                          : '--',
-                      style: GoogleFonts.inter(
-                        fontSize: 28,
-                        fontWeight: FontWeight.w800,
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                  ],
+                child: _HeroMetric(
+                  label: 'W/KG',
+                  value: settings.wPerKg != null
+                      ? settings.wPerKg!.toStringAsFixed(2)
+                      : '--',
+                  valueColor: theme.colorScheme.primary,
+                  alignment: CrossAxisAlignment.end,
+                  infoKey: MetricInfo.wPerKg,
                 ),
               ),
             ],
@@ -366,34 +185,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               onDisconnect: () => ref
                   .read(connectedDevicesProvider.notifier)
                   .disconnectDevice(BleDeviceRole.heartRate),
-            ),
-          ],
-        ),
-        const SizedBox(height: 24),
-
-        // ── Account ──
-        _SettingsSection(
-          title: 'Account',
-          children: [
-            _SettingsTile(
-              icon: Icons.sync_alt,
-              title: 'Strava',
-              subtitle: _checkingStrava
-                  ? 'Checking...'
-                  : _stravaLinked
-                      ? 'Linked'
-                      : 'Not linked',
-              trailing: _checkingStrava
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : Switch(
-                      value: _stravaLinked,
-                      onChanged: _toggleStrava,
-                      activeColor: theme.colorScheme.primary,
-                    ),
             ),
           ],
         ),
@@ -444,7 +235,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             _SettingsTile(
               icon: Icons.info_outline,
               title: 'About FTP4',
-              subtitle: 'v1.0.0',
+              subtitle: 'v1.1.0',
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => const AboutScreen()),
               ),
@@ -472,6 +263,65 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ],
         ),
       ],
+    );
+  }
+}
+
+// ── FTP / W-per-kg hero halves (tap for the plain-language explanation) ──
+
+class _HeroMetric extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color valueColor;
+  final CrossAxisAlignment alignment;
+  final String infoKey;
+
+  const _HeroMetric({
+    required this.label,
+    required this.value,
+    required this.valueColor,
+    required this.alignment,
+    required this.infoKey,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final atEnd = alignment == CrossAxisAlignment.end;
+    return GestureDetector(
+      onTap: () => showMetricInfo(context, infoKey),
+      behavior: HitTestBehavior.opaque,
+      child: Column(
+        crossAxisAlignment: alignment,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment:
+                atEnd ? MainAxisAlignment.end : MainAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: GoogleFonts.inter(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white38,
+                  letterSpacing: 1,
+                ),
+              ),
+              const SizedBox(width: 4),
+              const MetricInfoCue(),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            value,
+            style: GoogleFonts.inter(
+              fontSize: 28,
+              fontWeight: FontWeight.w800,
+              color: valueColor,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -662,14 +512,12 @@ class _SettingsTile extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
-  final Widget? trailing;
   final VoidCallback? onTap;
 
   const _SettingsTile({
     required this.icon,
     required this.title,
     required this.subtitle,
-    this.trailing,
     this.onTap,
   });
 
@@ -681,8 +529,7 @@ class _SettingsTile extends StatelessWidget {
       title: Text(title,
           style: theme.textTheme.titleLarge?.copyWith(fontSize: 16)),
       subtitle: Text(subtitle, style: theme.textTheme.bodyMedium),
-      trailing:
-          trailing ?? const Icon(Icons.chevron_right, color: Colors.white24),
+      trailing: const Icon(Icons.chevron_right, color: Colors.white24),
       onTap: onTap,
     );
   }

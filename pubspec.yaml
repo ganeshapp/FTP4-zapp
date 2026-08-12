@@ -1,7 +1,7 @@
 name: ftp4
 description: "FTP4 - Indoor Cycling Zapp for smart trainer riders."
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: ^3.7.2
@@ -22,20 +22,20 @@ dependencies:
   xml: ^6.5.0
   shared_preferences: ^2.3.4
   url_launcher: ^6.3.1
-  flutter_dotenv: ^6.0.0
-  flutter_web_auth_2: ^5.0.1
-  flutter_secure_storage: ^10.0.0
+  share_plus: ^10.1.4
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
   flutter_launcher_icons: ^0.14.3
+  # Test-only: the export tests swap in fake platform implementations so the
+  # staging/share behaviour can be checked without a real device.
+  path_provider_platform_interface: ^2.1.2
+  share_plus_platform_interface: ^5.0.2
 
 flutter:
   uses-material-design: true
-  assets:
-    - .env
 
 flutter_launcher_icons:
   android: true
@@ -45,11 +45,3 @@ flutter_launcher_icons:
     generate: true
     image_path: "assets/icon/app_icon.png"
   image_path: "assets/icon/app_icon.png"
-
-# The real desktop_webview_window's Linux native code fails to compile against
-# current WebKitGTK, and FTP4 never opens a desktop webview (Linux OAuth uses
-# the loopback / paste-the-code flow). The stub answers isWebviewAvailable()
-# with false and ships no native code. See third_party/desktop_webview_window_stub.
-dependency_overrides:
-  desktop_webview_window:
-    path: third_party/desktop_webview_window_stub

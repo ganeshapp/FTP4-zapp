@@ -59,7 +59,7 @@ class AboutScreen extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                'v1.0.0',
+                'v1.1.0',
                 style: GoogleFonts.inter(
                   fontSize: 13,
                   color: Colors.white24,
@@ -71,9 +71,9 @@ class AboutScreen extends StatelessWidget {
               // Description
               Text(
                 'A lightweight app for smart-trainer riders. '
-                'Drive ERG workouts from structured %FTP files, feel real '
+                'Drive ERG workouts from structured power files, feel real '
                 'gradients on GPX free rides, or just ride and record — '
-                'then push it all to Strava.',
+                'then save the ride as a TCX file and take it anywhere.',
                 textAlign: TextAlign.center,
                 style: GoogleFonts.inter(
                   fontSize: 14,

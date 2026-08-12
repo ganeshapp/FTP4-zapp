@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/ble_service.dart';
+import '../services/ftms_bike_service.dart';
 
 // ── Adapter state (on/off/unauthorized) ──
 
@@ -17,6 +18,16 @@ final bleScanningProvider = StreamProvider<bool>((ref) {
 
 final bleScanResultsProvider = StreamProvider<List<ScanResult>>((ref) {
   return FlutterBluePlus.scanResults;
+});
+
+// ── Live heart rate ──
+
+/// The heart rate coming off the paired sensor right now, or null until the
+/// first packet arrives. Fed by the subscription BleService opens when the
+/// sensor connects, so it keeps ticking across navigation and rides.
+final liveHeartRateProvider = StreamProvider<int?>((ref) {
+  return FtmsBikeService.instance.hrStream
+      .map((reading) => reading.heartRate > 0 ? reading.heartRate : null);
 });
 
 // ── Connected device state ──
@@ -137,7 +148,7 @@ class ConnectedDevicesNotifier extends Notifier<ConnectedDevicesState> {
         _trainerSub?.cancel();
         _trainerSub = device.connectionState.listen((connState) {
           if (connState == BluetoothConnectionState.disconnected) {
-            if (BleService.instance.autoReconnectEnabled) {
+            if (BleService.instance.willAutoReconnect(role)) {
               // Keep the device slot filled; the auto-reconnect engine is on
               // it and will flip isReconnectingTrainer via the callback.
               state = state.copyWith(
@@ -167,7 +178,7 @@ class ConnectedDevicesNotifier extends Notifier<ConnectedDevicesState> {
         _hrSub?.cancel();
         _hrSub = device.connectionState.listen((connState) {
           if (connState == BluetoothConnectionState.disconnected) {
-            if (BleService.instance.autoReconnectEnabled) {
+            if (BleService.instance.willAutoReconnect(role)) {
               state = state.copyWith(
                 hrSensorState: connState,
                 isReconnectingHr: true,

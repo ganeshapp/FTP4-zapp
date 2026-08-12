@@ -59,6 +59,13 @@ class WorkoutParser {
       final cadence = (block['cadence_target_rpm'] as num?)?.toInt() ??
           (block['cadence'] as num?)?.toInt();
 
+      // Absolute watt targets (§6) — optional, and they win over %FTP when
+      // present. A workout may mix the two shapes freely.
+      final startW = (block['start_power_w'] as num?)?.toDouble() ??
+          (block['power_w'] as num?)?.toDouble() ??
+          (block['watts'] as num?)?.toDouble();
+      final endW = (block['end_power_w'] as num?)?.toDouble();
+
       return BikeInterval(
         durationSeconds: (block['duration_seconds'] as num?)?.toInt() ??
             (block['duration'] as num?)?.toInt() ??
@@ -66,6 +73,8 @@ class WorkoutParser {
             0,
         startFtpPct: startPct,
         endFtpPct: endPct,
+        startPowerW: startW,
+        endPowerW: startW == null ? null : endW,
         cadenceTargetRpm: (cadence != null && cadence > 0) ? cadence : null,
         type: (block['type'] as String?) ?? 'active',
       );

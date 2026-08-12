@@ -3,6 +3,13 @@ class RideSession {
   final int? id;
   final DateTime date;
   final String fileName;
+
+  /// The name the Library shows (e.g. `Hillview to Holland V`), saved with
+  /// every new session. Null for rows written before the `display_name`
+  /// column existed — [DatabaseService.getAllSessions] back-fills those
+  /// from `library_items`, and [title] prettifies whatever is left.
+  final String? displayName;
+
   final String type; // 'workout' | 'route' | 'free'
   final int durationSeconds;
   final double distanceKm;
@@ -13,12 +20,12 @@ class RideSession {
   final double? avgCadence;
   final double? avgSpeed;
   final double? elevationGain;
-  final bool isUploadedToStrava;
 
   const RideSession({
     this.id,
     required this.date,
     required this.fileName,
+    this.displayName,
     required this.type,
     required this.durationSeconds,
     required this.distanceKm,
@@ -29,14 +36,45 @@ class RideSession {
     this.avgCadence,
     this.avgSpeed,
     this.elevationGain,
-    this.isUploadedToStrava = false,
   });
+
+  /// Name for history rows, export file names and the post-ride title:
+  /// the stored display name, else the file name prettified (extension
+  /// stripped, `_` → space).
+  String get title {
+    final stored = displayName;
+    if (stored != null && stored.trim().isNotEmpty) return stored.trim();
+    if (fileName == 'just_ride') return 'Just Ride';
+    return fileName
+        .replaceAll(RegExp(r'\.(json|gpx)$'), '')
+        .replaceAll('_', ' ');
+  }
+
+  RideSession copyWith({String? displayName}) {
+    return RideSession(
+      id: id,
+      date: date,
+      fileName: fileName,
+      displayName: displayName ?? this.displayName,
+      type: type,
+      durationSeconds: durationSeconds,
+      distanceKm: distanceKm,
+      avgPower: avgPower,
+      npPower: npPower,
+      tss: tss,
+      avgHr: avgHr,
+      avgCadence: avgCadence,
+      avgSpeed: avgSpeed,
+      elevationGain: elevationGain,
+    );
+  }
 
   Map<String, dynamic> toMap() {
     return {
       if (id != null) 'id': id,
       'date': date.toIso8601String(),
       'file_name': fileName,
+      'display_name': displayName,
       'type': type,
       'duration_seconds': durationSeconds,
       'distance_km': distanceKm,
@@ -47,7 +85,6 @@ class RideSession {
       'avg_cadence': avgCadence,
       'avg_speed': avgSpeed,
       'elevation_gain': elevationGain,
-      'is_uploaded_to_strava': isUploadedToStrava ? 1 : 0,
     };
   }
 
@@ -56,6 +93,7 @@ class RideSession {
       id: map['id'] as int?,
       date: DateTime.parse(map['date'] as String),
       fileName: map['file_name'] as String,
+      displayName: map['display_name'] as String?,
       type: map['type'] as String,
       durationSeconds: map['duration_seconds'] as int,
       distanceKm: (map['distance_km'] as num).toDouble(),
@@ -66,7 +104,6 @@ class RideSession {
       avgCadence: (map['avg_cadence'] as num?)?.toDouble(),
       avgSpeed: (map['avg_speed'] as num?)?.toDouble(),
       elevationGain: (map['elevation_gain'] as num?)?.toDouble(),
-      isUploadedToStrava: (map['is_uploaded_to_strava'] as int?) == 1,
     );
   }
 }

@@ -97,9 +97,11 @@ void main() {
         for (var t = 0; t < 300; t++) _pt(t, 150),
         for (var t = 300; t < 1800; t++) _pt(t, 250),
       ];
-      final ftp = RideMath.estimateFtp(
-          telemetry: telemetry, displayName: 'Sweet Spot');
-      expect(ftp, (250 * 0.95).round());
+      final estimate = RideMath.estimateFtp(
+          telemetry: telemetry, displayName: 'Sweet Spot')!;
+      expect(estimate.ftpW, (250 * 0.95).round());
+      expect(estimate.isRampTest, isFalse);
+      expect(estimate.basis, 'Best 20 minutes 250 W');
     });
 
     test('ramp test uses best 60 s × 0.75', () {
@@ -107,9 +109,13 @@ void main() {
         for (var t = 0; t < 120; t++) _pt(t, 200),
         for (var t = 120; t < 180; t++) _pt(t, 400),
       ];
-      final ftp = RideMath.estimateFtp(
-          telemetry: telemetry, displayName: 'FTP4 Ramp Test');
-      expect(ftp, (400 * 0.75).round());
+      final estimate = RideMath.estimateFtp(
+          telemetry: telemetry, displayName: 'FTP4 Ramp Test')!;
+      expect(estimate.ftpW, (400 * 0.75).round());
+      expect(estimate.isRampTest, isTrue);
+      // The dialog explains where the number came from (§6).
+      expect(estimate.basis, 'Best minute 400 W');
+      expect(estimate.explanation, contains('75%'));
     });
 
     test('too-short ride → null', () {

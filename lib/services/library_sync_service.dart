@@ -19,7 +19,9 @@ class _ElevationFetchFailure implements Exception {
 class LibrarySyncService {
   /// Bump this whenever the parser or metadata extraction logic changes
   /// to force all cached items to be re-synced.
-  static const _cacheVersion = 1;
+  /// v2: absolute-watt targets (§6) — `hasAbsoluteTargets` in metadata and
+  /// the watt/%FTP endpoints in the preview points.
+  static const _cacheVersion = 2;
 
   /// Get cached items from local DB for the given type.
   static Future<List<LibraryItem>> getCached(LibraryItemType type) {
@@ -81,6 +83,8 @@ class LibrarySyncService {
           filePath: filePath,
           completionCount: existing?.completionCount ?? 0,
           bestTimeSeconds: existing?.bestTimeSeconds,
+          // Carried over explicitly: the upsert replaces the whole row.
+          prTrace: existing?.prTrace,
           sha: file.sha,
           metadataJson: jsonEncode(metadata),
           previewPoints: jsonEncode(preview),
@@ -198,11 +202,17 @@ class LibrarySyncService {
         final rf = WorkoutParser.parseContent(fileName, content);
         final displayName =
             WorkoutParser.extractDisplayName(fileName, content);
-        final maxFtpPct = rf.intervals != null && rf.intervals!.isNotEmpty
-            ? rf.intervals!
-                .map((i) => i.maxPct)
-                .reduce((a, b) => a > b ? a : b)
-            : 0.0;
+
+        // A workout written in absolute watts has no %FTP of its own: its
+        // peak, IF and TSS only exist relative to a rider's FTP, so they are
+        // computed at display time instead of cached here.
+        final hasAbsolute =
+            meta?['has_absolute_targets'] == true || rf.hasAbsoluteTargets;
+        final intervals = rf.intervals ?? const [];
+        final maxFtpPct = intervals.isEmpty
+            ? 0.0
+            : intervals.map((i) => i.maxPct()).reduce((a, b) => a > b ? a : b);
+
         return {
           '_v': _cacheVersion,
           'name': displayName,
@@ -210,11 +220,17 @@ class LibrarySyncService {
           'totalDurationSeconds':
               (meta?['total_duration_seconds'] as num?)?.toInt() ??
                   rf.totalDurationSeconds,
-          'intensityFactor': (meta?['intensity_factor'] as num?)?.toDouble(),
-          'tssEstimate': (meta?['tss_estimate'] as num?)?.toDouble(),
-          'maxFtpPct': (meta?['max_ftp_pct'] as num?)?.toDouble() ??
-              double.parse(maxFtpPct.toStringAsFixed(1)),
-          'intervalCount': rf.intervals?.length ?? 0,
+          'intensityFactor': hasAbsolute
+              ? null
+              : (meta?['intensity_factor'] as num?)?.toDouble(),
+          'tssEstimate':
+              hasAbsolute ? null : (meta?['tss_estimate'] as num?)?.toDouble(),
+          'maxFtpPct': hasAbsolute
+              ? null
+              : (meta?['max_ftp_pct'] as num?)?.toDouble() ??
+                  double.parse(maxFtpPct.toStringAsFixed(1)),
+          'hasAbsoluteTargets': hasAbsolute,
+          'intervalCount': intervals.length,
         };
       }
     } catch (_) {
@@ -226,7 +242,7 @@ class LibrarySyncService {
   }
 
   /// Extract simplified preview points for CustomPaint.
-  /// JSON: list of {d, p, t} maps (duration, avg %FTP, type) per interval.
+  /// JSON: one [BikeInterval.toPreviewPoint] map per interval.
   /// GPX: list of [lat, lon] pairs, downsampled to ~80 points max.
   static List<dynamic> _extractPreviewPoints(
       String fileName, String content) {
@@ -257,13 +273,7 @@ class LibrarySyncService {
       } else {
         final rf = WorkoutParser.parseContent(fileName, content);
         final intervals = rf.intervals ?? [];
-        return intervals
-            .map((i) => {
-                  'd': i.durationSeconds,
-                  'p': double.parse(i.avgPct.toStringAsFixed(1)),
-                  't': i.type,
-                })
-            .toList();
+        return intervals.map((i) => i.toPreviewPoint()).toList();
       }
     } catch (_) {
       return [];

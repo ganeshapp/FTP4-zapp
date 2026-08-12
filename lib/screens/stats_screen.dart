@@ -209,12 +209,6 @@ class _HistoryCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final displayName = session.fileName == 'just_ride'
-        ? 'Just Ride'
-        : session.fileName
-            .replaceAll(RegExp(r'\.(json|gpx)$'), '')
-            .replaceAll('_', ' ');
-
     final typeIcon = switch (session.type) {
       'route' => Icons.terrain,
       'free' => Icons.pedal_bike,
@@ -253,7 +247,7 @@ class _HistoryCard extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    displayName,
+                    session.title,
                     style: theme.textTheme.titleLarge?.copyWith(fontSize: 15),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -296,33 +290,38 @@ class _HistoryCard extends ConsumerWidget {
               ],
             ),
 
-            // Strava badge
-            if (session.isUploadedToStrava) ...[
-              const SizedBox(width: 10),
-              Icon(Icons.cloud_done,
-                  color: Colors.deepOrange.shade400, size: 18),
-            ],
-
             // 3-dot menu
             PopupMenuButton<String>(
               icon: const Icon(Icons.more_vert, size: 18, color: Colors.white30),
               color: const Color(0xFF2C2C2C),
               onSelected: (v) {
-                if (v == 'export') _exportTcx(context);
+                if (v == 'export') _saveTcx(context);
+                if (v == 'share') _shareTcx(context);
                 if (v == 'delete') _deleteRide(context, ref);
               },
               itemBuilder: (_) => [
-                const PopupMenuItem(
-                  value: 'export',
-                  child: Row(
-                    children: [
-                      Icon(Icons.file_download,
-                          size: 18, color: Colors.white70),
-                      SizedBox(width: 8),
-                      Text('Export TCX'),
-                    ],
+                if (TcxFileManager.supportsDownloads)
+                  const PopupMenuItem(
+                    value: 'export',
+                    child: Row(
+                      children: [
+                        Icon(Icons.download, size: 18, color: Colors.white70),
+                        SizedBox(width: 8),
+                        Text('Save to Downloads'),
+                      ],
+                    ),
                   ),
-                ),
+                if (TcxFileManager.supportsShare)
+                  const PopupMenuItem(
+                    value: 'share',
+                    child: Row(
+                      children: [
+                        Icon(Icons.ios_share, size: 18, color: Colors.white70),
+                        SizedBox(width: 8),
+                        Text('Share'),
+                      ],
+                    ),
+                  ),
                 const PopupMenuItem(
                   value: 'delete',
                   child: Row(
@@ -361,15 +360,28 @@ class _HistoryCard extends ConsumerWidget {
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
-            ListTile(
-              leading: const Icon(Icons.file_download, color: Colors.white70),
-              title: const Text('Export TCX File'),
-              subtitle: const Text('Save to device storage'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _exportTcx(context);
-              },
-            ),
+            if (TcxFileManager.supportsDownloads)
+              ListTile(
+                leading: const Icon(Icons.download, color: Colors.white70),
+                title: const Text('Save to Downloads'),
+                subtitle: const Text('TCX file in your Downloads folder'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _saveTcx(context);
+                },
+              ),
+            if (TcxFileManager.supportsShare)
+              ListTile(
+                leading: const Icon(Icons.ios_share, color: Colors.white70),
+                title: const Text('Share'),
+                subtitle: Text(TcxFileManager.supportsDownloads
+                    ? 'Send the TCX to another app'
+                    : 'iOS has no Downloads folder — share to keep the file'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _shareTcx(context);
+                },
+              ),
             ListTile(
               leading: const Icon(Icons.delete_outline, color: Colors.red),
               title:
@@ -437,36 +449,39 @@ class _HistoryCard extends ConsumerWidget {
     }
   }
 
-  Future<void> _exportTcx(BuildContext context) async {
-    if (session.id == null) return;
+  /// Export name: `FTP4_<ride name>_<yyyy-MM-dd>`.
+  String get _exportName {
+    final d = session.date;
+    final datePart = '${d.year}-${d.month.toString().padLeft(2, '0')}-'
+        '${d.day.toString().padLeft(2, '0')}';
+    return 'FTP4_${session.title}_$datePart';
+  }
 
+  /// True when this session still has its TCX on disk (older rides saved
+  /// before TCX persistence, or a failed write, have none).
+  Future<bool> _hasTcx(BuildContext context) async {
+    if (session.id == null) return false;
+    final exists = await TcxFileManager.exists(session.id!);
+    if (!exists && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('TCX file not available for this session.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+    }
+    return exists;
+  }
+
+  Future<void> _saveTcx(BuildContext context) async {
     try {
-      final exists = await TcxFileManager.exists(session.id!);
-      if (!exists) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('TCX file not available for this session.'),
-              backgroundColor: Colors.orange,
-            ),
-          );
-        }
-        return;
-      }
-
-      final displayName =
-          session.fileName.replaceAll(RegExp(r'\.(json|gpx)$'), '');
-      final datePart =
-          '${session.date.year}-${session.date.month.toString().padLeft(2, '0')}-${session.date.day.toString().padLeft(2, '0')}';
-      final exportName = 'FTP4_${displayName}_$datePart';
-
+      if (!await _hasTcx(context)) return;
       final path =
-          await TcxFileManager.exportToDownloads(session.id!, exportName);
-
+          await TcxFileManager.exportToDownloads(session.id!, _exportName);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('TCX saved to: $path'),
+            content: Text('Saved to $path'),
             backgroundColor: Colors.green.shade700,
             duration: const Duration(seconds: 4),
           ),
@@ -476,7 +491,29 @@ class _HistoryCard extends ConsumerWidget {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Export failed: $e'),
+            content: Text('Save failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _shareTcx(BuildContext context) async {
+    // iPad anchors the share popover to a rectangle.
+    final box = context.findRenderObject() as RenderBox?;
+    final origin = (box != null && box.hasSize)
+        ? box.localToGlobal(Offset.zero) & box.size
+        : null;
+    try {
+      if (!await _hasTcx(context)) return;
+      await TcxFileManager.shareTcx(session.id!, _exportName,
+          sharePositionOrigin: origin);
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Share failed: $e'),
             backgroundColor: Colors.red.shade700,
           ),
         );

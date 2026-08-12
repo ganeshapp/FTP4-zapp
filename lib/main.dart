@@ -2,7 +2,6 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'screens/home_shell.dart';
@@ -18,14 +17,6 @@ Future<void> main() async {
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
   ]);
-
-  // Strava credentials (optional — the app runs fine without them; only
-  // the Strava link/upload features need it).
-  try {
-    await dotenv.load(fileName: '.env');
-  } catch (_) {
-    // No .env bundled; StravaService.launchOAuth throws a helpful message.
-  }
 
   // Desktop: sqflite needs the FFI factory.
   if (!kIsWeb && (Platform.isLinux || Platform.isMacOS || Platform.isWindows)) {

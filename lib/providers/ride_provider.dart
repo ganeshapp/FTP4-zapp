@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:math';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+import '../models/ghost_trace.dart';
 import '../models/ride_file.dart';
 import '../models/ride_point.dart';
 import '../services/ble_service.dart';
@@ -32,9 +33,13 @@ class ActiveRideState {
   /// The workout (erg) or route (sim). Null for Just Ride.
   final RideFile? rideFile;
 
-  /// Optional route attached to an ERG ride purely for the virtual Strava
-  /// map. Never drives SIM commands.
+  /// Optional route attached to an ERG ride purely for the virtual map
+  /// (and the GPS track in the exported TCX). Never drives SIM commands.
   final RideFile? routeFile;
+
+  /// The route's PR trace (§9), armed only for the route actually being
+  /// ridden. Null when there is no best ride to race.
+  final GhostTrace? ghost;
 
   final RidePhase phase;
   final int countdownRemaining;
@@ -83,6 +88,7 @@ class ActiveRideState {
     required this.mode,
     this.rideFile,
     this.routeFile,
+    this.ghost,
     this.phase = RidePhase.countdown,
     this.countdownRemaining = 3,
     this.elapsedSeconds = 0,
@@ -136,6 +142,7 @@ class ActiveRideState {
       mode: mode,
       rideFile: rideFile,
       routeFile: routeFile,
+      ghost: ghost,
       phase: phase ?? this.phase,
       countdownRemaining: countdownRemaining ?? this.countdownRemaining,
       elapsedSeconds: elapsedSeconds ?? this.elapsedSeconds,
@@ -204,12 +211,65 @@ class ActiveRideState {
   /// Cadence target of the current ERG block, when set.
   int? get currentCadenceTargetRpm => currentInterval?.cadenceTargetRpm;
 
-  /// True when a SIM ride actually reached the end of its route.
+  /// Fraction of a route/workout that has to be done before it counts as
+  /// finished: 99%, so stopping a metre short still earns the badge.
+  static const completionThreshold = 0.99;
+
+  /// True when a SIM ride actually rode the route to the end (≥ 99% of its
+  /// distance).
   bool get routeCompleted =>
       mode == RideMode.sim &&
       rideFile != null &&
       rideFile!.totalDistanceM > 0 &&
-      totalDistanceKm * 1000 >= rideFile!.totalDistanceM;
+      totalDistanceKm * 1000 >=
+          rideFile!.totalDistanceM * completionThreshold;
+
+  /// True when an ERG ride ran the workout to the end (≥ 99% of its planned
+  /// duration). Quitting early still saves to history — it just earns no
+  /// badge.
+  bool get workoutCompleted {
+    if (mode != RideMode.erg || rideFile == null) return false;
+    final planned = rideFile!.totalDurationSeconds;
+    if (planned <= 0) return false;
+    return elapsedSeconds >= planned * completionThreshold;
+  }
+
+  /// Whether this ride earns a completion count (and, for routes, a shot at
+  /// the best time). Just Ride never does — there is nothing to complete.
+  bool get earnsCompletion => switch (mode) {
+        RideMode.erg => workoutCompleted,
+        RideMode.sim => routeCompleted,
+        RideMode.free => false,
+      };
+
+  // ── Ghost racing (routes only, §9) ──
+
+  /// How far the ghost has ridden, as a 0.0–1.0 fraction of the route, for
+  /// the second dot on the map. Null when no ghost is armed.
+  double? get ghostProgress {
+    final g = ghost;
+    if (g == null) return null;
+    final total = rideFile?.totalDistanceM ?? 0;
+    if (total <= 0) return null;
+    return (g.distanceAt(elapsedSeconds) / total).clamp(0.0, 1.0);
+  }
+
+  /// Seconds ahead (positive) or behind (negative) the ghost, judged at the
+  /// distance covered so far. Null when there is no ghost, or once you are
+  /// further along the route than the ghost ever got.
+  int? get ghostDeltaSeconds {
+    final g = ghost;
+    if (g == null) return null;
+    final delta = g.deltaAt(
+      elapsedSeconds: elapsedSeconds,
+      distanceM: totalDistanceKm * 1000,
+    );
+    return delta?.round();
+  }
+
+  /// True once the ghost has run out of trace — it is standing at the finish.
+  bool get ghostFinished =>
+      ghost != null && ghost!.hasFinishedBy(elapsedSeconds);
 
   /// Maximum heart rate recorded during the session.
   double get maxHr {
@@ -272,6 +332,38 @@ class NpCalculator {
   }
 }
 
+/// An FTP the app worked out from a ride, plus what it was based on so the
+/// post-ride dialog can show its reasoning instead of a bare number.
+class FtpEstimate {
+  /// The estimated FTP in watts.
+  final int ftpW;
+
+  /// The best rolling average power the estimate came from.
+  final double bestAvgPowerW;
+
+  /// Length of that best effort: 60 s for a ramp test, 1200 s otherwise.
+  final int windowSeconds;
+
+  const FtpEstimate({
+    required this.ftpW,
+    required this.bestAvgPowerW,
+    required this.windowSeconds,
+  });
+
+  bool get isRampTest => windowSeconds == 60;
+
+  /// e.g. `Best minute 250 W` / `Best 20 minutes 198 W`.
+  String get basis => isRampTest
+      ? 'Best minute ${bestAvgPowerW.round()} W'
+      : 'Best ${windowSeconds ~/ 60} minutes ${bestAvgPowerW.round()} W';
+
+  /// Plain-language reason, for the dialog.
+  String get explanation => isRampTest
+      ? 'After a ramp test your FTP is about 75% of the best minute you '
+          'held.'
+      : 'Your FTP is about 95% of the best 20 minutes you held.';
+}
+
 /// Cycling math shared by the engine, the post-ride summary, and tests.
 class RideMath {
   RideMath._();
@@ -305,17 +397,27 @@ class RideMath {
   /// FTP auto-detection (§6): best 20-min rolling average × 0.95, or for
   /// rides whose name contains "Ramp Test", best 60 s × 0.75. Null when the
   /// ride is too short to estimate.
-  static int? estimateFtp({
+  static FtpEstimate? estimateFtp({
     required List<RidePoint> telemetry,
     required String displayName,
   }) {
     final powers = telemetry.map((t) => t.powerW).toList();
     if (displayName.toLowerCase().contains('ramp test')) {
       final best60 = bestRollingAvgPower(powers, 60);
-      return best60 == null ? null : (best60 * 0.75).round();
+      if (best60 == null) return null;
+      return FtpEstimate(
+        ftpW: (best60 * 0.75).round(),
+        bestAvgPowerW: best60,
+        windowSeconds: 60,
+      );
     }
     final best20 = bestRollingAvgPower(powers, 1200);
-    return best20 == null ? null : (best20 * 0.95).round();
+    if (best20 == null) return null;
+    return FtpEstimate(
+      ftpW: (best20 * 0.95).round(),
+      bestAvgPowerW: best20,
+      windowSeconds: 1200,
+    );
   }
 
   /// Signed route grade (%) at [distanceM] + [lookAheadM], computed between
@@ -396,11 +498,14 @@ class ActiveRideNotifier extends Notifier<ActiveRideState?> {
 
   /// Start a ride. [rideFile] is the workout (erg) or route (sim); null for
   /// Just Ride. [routeFile] optionally attaches a route to an ERG ride for
-  /// the virtual map only.
+  /// the virtual map only. [ghost] is the PR trace of the route being ridden
+  /// (§9) — it is armed for SIM rides only, never for a workout or for a
+  /// route merely attached to one for its map.
   Future<void> startRide({
     required RideMode mode,
     RideFile? rideFile,
     RideFile? routeFile,
+    GhostTrace? ghost,
   }) async {
     _resetEngineState();
     WakelockPlus.enable();
@@ -408,7 +513,12 @@ class ActiveRideNotifier extends Notifier<ActiveRideState?> {
     BleService.instance.onReconnected = _handleReconnected;
 
     try {
-      await FtmsBikeService.instance.startListening();
+      await FtmsBikeService.instance.startTrainerListening();
+      // The HR subscription is opened at connect time and deliberately left
+      // alone by ride start/stop; only top it up if it never came up.
+      if (!FtmsBikeService.instance.isHrListening) {
+        await FtmsBikeService.instance.startHrListening();
+      }
     } catch (_) {
       // BLE may not be connected yet; continue (metrics will read 0)
     }
@@ -417,6 +527,7 @@ class ActiveRideNotifier extends Notifier<ActiveRideState?> {
       mode: mode,
       rideFile: rideFile,
       routeFile: mode == RideMode.erg ? routeFile : null,
+      ghost: mode == RideMode.sim ? ghost : null,
     );
     _startTimer();
   }
@@ -554,8 +665,9 @@ class ActiveRideNotifier extends Notifier<ActiveRideState?> {
         _lastSentPowerW = null; // force re-send at the new block
       }
 
-      // Target watts each tick: round(pctAt(t) / 100 × ftp) — ramps
-      // progress ~1 W at a time and the dedupe sentinel absorbs repeats.
+      // Target watts each tick (absolute watts when the block carries
+      // them, else round(pctAt(t) / 100 × ftp)) — ramps progress ~1 W at a
+      // time and the dedupe sentinel absorbs repeats.
       targetPower = _ergTargetAt(s, segIdx, segElapsed, ftp: ftp);
 
       if (!s.isManualControlEnabled && targetPower != null) {
@@ -706,7 +818,9 @@ class ActiveRideNotifier extends Notifier<ActiveRideState?> {
         ? (segElapsed / block.durationSeconds).clamp(0.0, 1.0)
         : 0.0;
     final ftpW = ftp ?? ref.read(settingsProvider).ftpW;
-    return (block.pctAt(t) / 100 * ftpW).round();
+    // Absolute-watt blocks command their own watts; %FTP blocks scale from
+    // the rider's FTP exactly as before.
+    return block.targetWattsAt(t, ftpW);
   }
 
   PowerAdherence _adherence(List<RidePoint> telemetry, int target) {
@@ -871,7 +985,9 @@ class ActiveRideNotifier extends Notifier<ActiveRideState?> {
     WakelockPlus.disable();
     BleService.instance.disableAutoReconnect();
     BleService.instance.onReconnected = null;
-    FtmsBikeService.instance.dispose();
+    // Trainer streams only: tearing the HR subscription down here is what
+    // used to make a paired watch drop its link between rides.
+    FtmsBikeService.instance.stopTrainerListening();
     state = state?.copyWith(phase: RidePhase.finished);
   }
 

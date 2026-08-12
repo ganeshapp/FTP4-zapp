@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 enum LibraryItemType { workout, route }
 
 class LibraryItem {
@@ -11,6 +13,10 @@ class LibraryItem {
   final String? metadataJson;
   final String? previewPoints;
 
+  /// Ghost data for routes: the cumulative-metres trace of the best-ever
+  /// ride on this route, stored as JSON. Null until a PR is set.
+  final String? prTrace;
+
   const LibraryItem({
     this.id,
     required this.name,
@@ -21,10 +27,31 @@ class LibraryItem {
     this.sha,
     this.metadataJson,
     this.previewPoints,
+    this.prTrace,
   });
 
   bool get isDownloaded => filePath != null;
   bool get hasCachedPreview => metadataJson != null && previewPoints != null;
+
+  /// Cached metadata map, or null when absent/corrupt.
+  Map<String, dynamic>? get metadata {
+    if (metadataJson == null) return null;
+    try {
+      return jsonDecode(metadataJson!) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The name shown everywhere in the app — the workout's or route's own
+  /// name, falling back to the file name prettified.
+  String get displayName {
+    final metaName = metadata?['name'];
+    if (metaName != null && metaName.toString().trim().isNotEmpty) {
+      return metaName.toString();
+    }
+    return name.replaceAll(RegExp(r'\.(json|gpx)$'), '').replaceAll('_', ' ');
+  }
 
   LibraryItem copyWith({
     int? id,
@@ -36,6 +63,7 @@ class LibraryItem {
     String? sha,
     String? metadataJson,
     String? previewPoints,
+    String? prTrace,
   }) {
     return LibraryItem(
       id: id ?? this.id,
@@ -47,6 +75,7 @@ class LibraryItem {
       sha: sha ?? this.sha,
       metadataJson: metadataJson ?? this.metadataJson,
       previewPoints: previewPoints ?? this.previewPoints,
+      prTrace: prTrace ?? this.prTrace,
     );
   }
 
@@ -61,6 +90,7 @@ class LibraryItem {
       'sha': sha,
       'metadata_json': metadataJson,
       'preview_points': previewPoints,
+      'pr_trace': prTrace,
     };
   }
 
@@ -75,6 +105,7 @@ class LibraryItem {
       sha: map['sha'] as String?,
       metadataJson: map['metadata_json'] as String?,
       previewPoints: map['preview_points'] as String?,
+      prTrace: map['pr_trace'] as String?,
     );
   }
 }

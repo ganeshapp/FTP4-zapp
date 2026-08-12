@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'ble_service.dart';
 
@@ -80,9 +81,26 @@ class FtmsBikeService {
   BikeReading _lastBike = const BikeReading();
   HrReading _lastHr = const HrReading(heartRate: 0);
   DateTime? _lastBikeAt;
+  Timer? _hrStaleTimer;
+
+  /// How long a heart rate survives without a fresh packet. A strap whose
+  /// battery dies, or a watch that keeps its GATT link but stops notifying,
+  /// would otherwise freeze the last BPM — and the ride tick would record
+  /// that fabricated number every second for the rest of the ride.
+  static const hrMaxAge = Duration(seconds: 10);
+
+  final _hrController = StreamController<HrReading>.broadcast();
 
   BikeReading get lastBike => _lastBike;
   HrReading get lastHr => _lastHr;
+
+  /// Every heart-rate packet, for the live readouts on the Pair Devices
+  /// screen and the Library status strip. Each new listener gets the current
+  /// reading straight away, then every update.
+  Stream<HrReading> get hrStream async* {
+    yield _lastHr;
+    yield* _hrController.stream;
+  }
 
   /// True when no Indoor Bike Data notification has arrived within [maxAge]
   /// (e.g. a mid-ride BLE dropout). Consumers should record zeros instead
@@ -91,9 +109,13 @@ class FtmsBikeService {
       _lastBikeAt == null || DateTime.now().difference(_lastBikeAt!) > maxAge;
 
   /// HR from the dedicated strap when present, otherwise the bike's own
-  /// broadcast HR (Indoor Bike Data bit 9), otherwise 0.
-  int get effectiveHrBpm =>
-      _lastHr.heartRate > 0 ? _lastHr.heartRate : (_lastBike.hrBpm ?? 0);
+  /// broadcast HR (Indoor Bike Data bit 9), otherwise 0. Both sources go
+  /// back to 0 once they stop reporting: a frozen reading is not a reading.
+  int get effectiveHrBpm {
+    if (_lastHr.heartRate > 0) return _lastHr.heartRate;
+    if (isBikeStale()) return 0;
+    return _lastBike.hrBpm ?? 0;
+  }
 
   // Supported Power Range (0x2AD8), read at subscribe time when present.
   int? _machineMinPowerW;
@@ -109,10 +131,30 @@ class FtmsBikeService {
 
   // ── Subscribe to BLE notifications ──
 
+  /// Subscribe to everything that is connected. Safe to call again — each
+  /// subscription replaces its own predecessor, which is what a reconnect
+  /// needs because disconnecting invalidates the old characteristic handles.
   Future<void> startListening() async {
+    await startTrainerListening();
+    await startHrListening();
+  }
+
+  /// Trainer data + control point. Started when a ride starts and stopped
+  /// when it ends; the heart-rate link is deliberately left alone.
+  Future<void> startTrainerListening() async {
     await _subscribeBikeData();
     await _subscribeControlIndications();
     await _readSupportedPowerRange();
+  }
+
+  /// True once the HR characteristic is subscribed, so callers can top up a
+  /// subscription that never came up without cancelling a working one.
+  bool get isHrListening => _hrDataSub != null;
+
+  /// Heart rate. Started as soon as the sensor connects and kept alive for
+  /// the whole app session: watches such as the Garmin Forerunner drop the
+  /// link when nobody is subscribed to the HR characteristic.
+  Future<void> startHrListening() async {
     await _subscribeHr();
   }
 
@@ -186,11 +228,35 @@ class FtmsBikeService {
 
     await char.setNotifyValue(true);
     _hrDataSub?.cancel();
-    _hrDataSub = char.onValueReceived.listen((value) {
-      final reading = parseHeartRate(value);
-      if (reading != null) _lastHr = reading;
-    });
+    _hrDataSub = char.onValueReceived.listen(_handleHrPacket);
   }
+
+  void _handleHrPacket(List<int> value) {
+    final reading = parseHeartRate(value);
+    if (reading == null) return;
+    _lastHr = reading;
+    _hrStaleTimer?.cancel();
+    _hrStaleTimer = Timer(hrMaxAge, _expireHr);
+    _hrController.add(reading);
+  }
+
+  /// [hrMaxAge] of silence from a sensor that never formally disconnected.
+  /// Drop the reading so the ride records no HR and the chips show `--`.
+  void _expireHr() {
+    _hrStaleTimer = null;
+    if (_lastHr.heartRate == 0) return;
+    _lastHr = const HrReading(heartRate: 0);
+    _hrController.add(_lastHr);
+  }
+
+  /// Expire the last heart rate as the staleness timer would.
+  @visibleForTesting
+  void expireHrForTest() => _expireHr();
+
+  /// Feed a raw HR packet as if it had arrived over BLE — the one seam that
+  /// lets the subscription lifecycle be tested without a radio.
+  @visibleForTesting
+  void receiveHrPacketForTest(List<int> value) => _handleHrPacket(value);
 
   BluetoothCharacteristic? _findCharacteristic(
       BluetoothDevice device, Guid serviceUuid, Guid charUuid) {
@@ -437,17 +503,35 @@ class FtmsBikeService {
 
   // ── Teardown ──
 
-  void dispose() {
+  /// End-of-ride teardown. Only the trainer streams go away — the heart-rate
+  /// subscription stays up so the sensor keeps its link and the status chips
+  /// keep showing a live BPM between rides.
+  void stopTrainerListening() {
     _bikeDataSub?.cancel();
-    _hrDataSub?.cancel();
     _controlIndicationSub?.cancel();
     _bikeDataSub = null;
-    _hrDataSub = null;
     _controlIndicationSub = null;
     _lastBike = const BikeReading();
     _lastBikeAt = null;
-    _lastHr = const HrReading(heartRate: 0);
     _lastCommand = null;
     _controlRetryDone = false;
+  }
+
+  /// Called when the user explicitly disconnects the HR sensor, and when
+  /// auto-reconnect gives up on it — otherwise [isHrListening] would keep
+  /// claiming a subscription that died with the link, and the next ride's
+  /// top-up would skip re-subscribing.
+  void stopHrListening() {
+    _hrDataSub?.cancel();
+    _hrStaleTimer?.cancel();
+    _hrDataSub = null;
+    _hrStaleTimer = null;
+    _lastHr = const HrReading(heartRate: 0);
+    _hrController.add(_lastHr);
+  }
+
+  void dispose() {
+    stopTrainerListening();
+    stopHrListening();
   }
 }

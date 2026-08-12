@@ -5,6 +5,7 @@ import '../providers/ble_provider.dart';
 import '../providers/ride_provider.dart';
 import '../providers/settings_provider.dart';
 import '../theme/zones.dart';
+import '../widgets/metric_info.dart';
 import '../widgets/ride_visualizer.dart';
 import 'post_ride_screen.dart';
 
@@ -154,7 +155,7 @@ class _DashboardViewState extends ConsumerState<_DashboardView> {
             // Visualizer + alert banner overlay
             Stack(
               children: [
-                RideVisualizer(state: ride),
+                RideVisualizer(state: ride, ftp: settings.ftpW),
                 if (_bannerFor(ride) != null)
                   Positioned(
                     top: 8,
@@ -172,6 +173,14 @@ class _DashboardViewState extends ConsumerState<_DashboardView> {
                 currentKm: ride.totalDistanceKm,
                 totalKm: ride.rideFile!.totalDistanceM / 1000,
               ),
+              // Ghost race (§9): how far ahead of (or behind) your PR you are
+              if (ride.ghost != null) ...[
+                const SizedBox(height: 6),
+                _GhostDeltaChip(
+                  deltaSeconds: ride.ghostDeltaSeconds,
+                  ghostFinished: ride.ghostFinished,
+                ),
+              ],
             ],
             const SizedBox(height: 12),
 
@@ -403,12 +412,14 @@ class _DashboardViewState extends ConsumerState<_DashboardView> {
       value: hr > 0 ? '${hr.round()}' : '--',
       unit: 'bpm',
       color: hr > 0 ? HrZones.colorForHr(hr, settings.maxHr) : Colors.red,
+      infoKey: MetricInfo.heartRate,
     );
 
     final cadenceTile = _MetricTile(
       label: 'CADENCE',
       value: ride.currentCadenceRpm > 0 ? '${ride.currentCadenceRpm}' : '--',
       unit: 'rpm',
+      infoKey: MetricInfo.cadence,
     );
     final speedTile = _MetricTile(
       label: 'SPEED',
@@ -425,22 +436,26 @@ class _DashboardViewState extends ConsumerState<_DashboardView> {
       label: 'AVG PW',
       value: '${ride.avgPowerW.round()}',
       unit: 'W',
+      infoKey: MetricInfo.avgPower,
     );
     final npTile = _MetricTile(
       label: 'NP',
       value: '${ride.normalizedPowerW.round()}',
       unit: 'W',
+      infoKey: MetricInfo.normalizedPower,
     );
     final kjTile = _MetricTile(
       label: 'WORK',
       value: ride.workKj.toStringAsFixed(0),
       unit: 'kJ',
+      infoKey: MetricInfo.work,
     );
     final climbTile = _MetricTile(
       label: 'CLIMB',
       value: ride.elevationGain.toStringAsFixed(0),
       unit: 'm',
       color: Colors.green,
+      infoKey: MetricInfo.elevationGain,
     );
 
     switch (ride.mode) {
@@ -657,6 +672,82 @@ class _DistanceProgressBar extends StatelessWidget {
   }
 }
 
+// ── Ghost race delta chip (routes with a PR trace only, §9) ──
+
+class _GhostDeltaChip extends StatelessWidget {
+  /// Seconds ahead (positive) or behind (negative) your best-ever ride, at
+  /// the distance covered so far. Null once you are past the ghost's last
+  /// point.
+  final int? deltaSeconds;
+  final bool ghostFinished;
+
+  const _GhostDeltaChip({
+    required this.deltaSeconds,
+    required this.ghostFinished,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final delta = deltaSeconds;
+
+    final IconData icon;
+    final Color color;
+    final String text;
+
+    if (delta == null) {
+      icon = Icons.flag;
+      color = Colors.white54;
+      text = 'PR finished';
+    } else if (delta >= 0) {
+      icon = Icons.arrow_drop_up;
+      color = Colors.green;
+      text = '${_fmt(delta)} ahead of PR';
+    } else {
+      icon = Icons.arrow_drop_down;
+      color = Colors.amber;
+      text = '${_fmt(-delta)} behind PR';
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, size: 18, color: color),
+          const SizedBox(width: 4),
+          Text(
+            text,
+            style: GoogleFonts.inter(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: color,
+              letterSpacing: 0.5,
+            ),
+          ),
+          if (ghostFinished && delta != null) ...[
+            const SizedBox(width: 6),
+            Text(
+              '· ghost finished',
+              style: GoogleFonts.inter(fontSize: 11, color: Colors.white38),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  String _fmt(int seconds) {
+    final m = seconds ~/ 60;
+    final s = seconds % 60;
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+}
+
 // ── Metric tile ──
 
 class _MetricTile extends StatelessWidget {
@@ -674,6 +765,10 @@ class _MetricTile extends StatelessWidget {
   final String? footer;
   final Color? footerColor;
 
+  /// Glossary key: shows a small `(?)` beside the label and explains the
+  /// metric in plain words when the tile is tapped.
+  final String? infoKey;
+
   const _MetricTile({
     required this.label,
     required this.value,
@@ -682,67 +777,82 @@ class _MetricTile extends StatelessWidget {
     this.tint,
     this.footer,
     this.footerColor,
+    this.infoKey,
   });
 
   @override
   Widget build(BuildContext context) {
     const base = Color(0xFF1E1E1E);
-    return Container(
-      decoration: BoxDecoration(
-        color: tint == null
-            ? base
-            : Color.alphaBlend(tint!.withValues(alpha: 0.15), base),
-        borderRadius: BorderRadius.circular(10),
-        border: tint == null
-            ? null
-            : Border.all(color: tint!.withValues(alpha: 0.5)),
-      ),
-      padding: const EdgeInsets.all(8),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            label,
-            style: GoogleFonts.inter(
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-              color: Colors.white38,
-              letterSpacing: 1,
-            ),
-          ),
-          const SizedBox(height: 4),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              value,
-              style: GoogleFonts.inter(
-                fontSize: 30,
-                fontWeight: FontWeight.w800,
-                color: color ?? Colors.white,
-              ),
-            ),
-          ),
-          footer != null
-              ? Text(
-                  footer!,
+    final hasInfo = MetricInfo.has(infoKey);
+
+    return GestureDetector(
+      onTap: hasInfo ? () => showMetricInfo(context, infoKey) : null,
+      child: Container(
+        decoration: BoxDecoration(
+          color: tint == null
+              ? base
+              : Color.alphaBlend(tint!.withValues(alpha: 0.15), base),
+          borderRadius: BorderRadius.circular(10),
+          border: tint == null
+              ? null
+              : Border.all(color: tint!.withValues(alpha: 0.5)),
+        ),
+        padding: const EdgeInsets.all(8),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  label,
                   style: GoogleFonts.inter(
-                    fontSize: 9,
+                    fontSize: 10,
                     fontWeight: FontWeight.w600,
-                    color: footerColor ?? Colors.white30,
-                    letterSpacing: 0.5,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                )
-              : Text(
-                  unit,
-                  style: GoogleFonts.inter(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w400,
-                    color: Colors.white30,
+                    color: Colors.white38,
+                    letterSpacing: 1,
                   ),
                 ),
-        ],
+                if (hasInfo) ...[
+                  const SizedBox(width: 3),
+                  const MetricInfoCue(size: 10),
+                ],
+              ],
+            ),
+            const SizedBox(height: 4),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                value,
+                style: GoogleFonts.inter(
+                  fontSize: 30,
+                  fontWeight: FontWeight.w800,
+                  color: color ?? Colors.white,
+                ),
+              ),
+            ),
+            footer != null
+                ? Text(
+                    footer!,
+                    style: GoogleFonts.inter(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w600,
+                      color: footerColor ?? Colors.white30,
+                      letterSpacing: 0.5,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                : Text(
+                    unit,
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w400,
+                      color: Colors.white30,
+                    ),
+                  ),
+          ],
+        ),
       ),
     );
   }

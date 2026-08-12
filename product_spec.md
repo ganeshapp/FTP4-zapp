@@ -4,11 +4,11 @@
 **FTP4** is a lightweight Flutter app for indoor smart-bike trainers (tested against an Egojin MTB308A, standard BLE FTMS). It is the cycling sibling of Sub3 (`ganeshapp/sub3-zapp`) and deliberately mirrors its architecture, UX, and code style. The name: an FTP of 4 W/kg carries the same amateur prestige as a sub-3 marathon.
 
 Two ride modes:
-1. **Workout (ERG)** — structured %FTP workout JSON drives the trainer's target power via FTMS `Set Target Power`. Optionally attach a GPX route purely for the virtual Strava map.
-2. **Free Ride (SIM)** — pick a GPX route; the app streams smoothed gradient to the trainer via FTMS `Set Indoor Bike Simulation Parameters`; the rider controls effort/gearing. A **Trainer Difficulty** setting (0–100%) scales the felt gradient like Zwift.
+1. **Workout (ERG)** — structured workout JSON drives the trainer's target power via FTMS `Set Target Power`. Targets are %FTP, or **absolute watts** when a block carries them (§3.1). Optionally attach a GPX route purely for the virtual map and the exported GPS track.
+2. **Free Ride (SIM)** — pick a GPX route; the app streams smoothed gradient to the trainer via FTMS `Set Indoor Bike Simulation Parameters`; the rider controls effort/gearing. A **Trainer Difficulty** setting (0–100%) scales the felt gradient like Zwift. Ridden a route before? Your best ride comes along as a **ghost** to race (§5.2, §9).
 3. **Just Ride** — no file at all: record power/HR/cadence with zero trainer control. (Cheap to build, very useful.)
 
-Target platforms: **Android, iOS, macOS, Linux** (`flutter create --platforms android,ios,macos,linux`). Identity: `applicationId`/bundle id `com.gapp.ftp4`, label `FTP4`, DB `ftp4.db`, deep-link scheme `ftp4://ftp4.app/callback`.
+Target platforms: **Android, iOS, macOS, Linux** (`flutter create --platforms android,ios,macos,linux`). Identity: `applicationId`/bundle id `com.gapp.ftp4`, label `FTP4`, DB `ftp4.db`. No deep-link scheme — nothing calls back into the app.
 
 Content library: public repo `ganeshapp/FTP4` — `contents/workouts/*.json` + `contents/routes/*.gpx`, fetched exactly like Sub3 fetches `ganeshapp/sub3` (Contents API list + `download_url`, SHA-diff cache in SQLite). Workout builder site: `https://www.gapp.in/FTP4/`.
 
@@ -17,10 +17,10 @@ Same as sub3-zapp, with desktop additions:
 * Flutter (installed: 3.29.3 / Dart 3.7), Riverpod 2 classic (Notifier/AsyncNotifier — no codegen), `google_fonts` (Inter), dark theme only.
 * `flutter_blue_plus: ^1.35.2` — supports Android/iOS/macOS/Linux in current versions.
 * `sqflite` + **`sqflite_common_ffi`** — in `main()`: on Linux/macOS/Windows call `sqfliteFfiInit(); databaseFactory = databaseFactoryFfi;`.
-* `shared_preferences` (settings), `flutter_secure_storage` (Strava tokens), `flutter_dotenv` (+`.env` asset, `.env.example`, gitignored `.env`), `flutter_web_auth_2` (OAuth), `wakelock_plus`, `xml`, `http`, `path_provider`, `path`, `url_launcher`.
+* `shared_preferences` (settings), `share_plus` (share sheet for TCX exports), `wakelock_plus`, `xml`, `http`, `path_provider`, `path`, `url_launcher`. No auth/secret packages: the app talks to nothing that needs a login.
 * No `gal`/auto-screenshots (mobile-only nicety; dropped for cross-platform cleanliness). No `permission_handler` (sub3 never used it).
 
-Theme: copy `sub3-zapp/lib/theme/app_theme.dart` verbatim but **primary = `Color(0xFF22D3EE)` (electric cyan)** instead of red. Backgrounds identical (`0xFF121212`/`0xFF1E1E1E`/`0xFF2C2C2C`). Progress dots/lines and STOP stay `Colors.red`. Strava = deepOrange. Zone colors (shared const, same hexes as the web builder): Z1 `0xFF6B7280`, Z2 `0xFF3B82F6`, Z3 `0xFF22C55E`, Z4 `0xFFEAB308`, Z5 `0xFFF97316`, Z6 `0xFFEF4444`, Z7 `0xFFA855F7`.
+Theme: copy `sub3-zapp/lib/theme/app_theme.dart` verbatim but **primary = `Color(0xFF22D3EE)` (electric cyan)** instead of red. Backgrounds identical (`0xFF121212`/`0xFF1E1E1E`/`0xFF2C2C2C`). Progress dots/lines and STOP stay `Colors.red`. Zone colors (shared const, same hexes as the web builder): Z1 `0xFF6B7280`, Z2 `0xFF3B82F6`, Z3 `0xFF22C55E`, Z4 `0xFFEAB308`, Z5 `0xFFF97316`, Z6 `0xFFEF4444`, Z7 `0xFFA855F7`.
 
 ## 3. Data Contracts
 
@@ -28,14 +28,23 @@ Theme: copy `sub3-zapp/lib/theme/app_theme.dart` verbatim but **primary = `Color
 ```json
 {
   "metadata": { "name": "...", "description": "...", "total_duration_seconds": 3180,
-                "intensity_factor": 0.84, "tss_estimate": 62, "max_ftp_pct": 100 },
+                "intensity_factor": 0.84, "tss_estimate": 62, "max_ftp_pct": 100,
+                "has_absolute_targets": false },
   "intervals": [
     { "id": 1, "type": "warmup", "duration_seconds": 600,
-      "start_ftp_pct": 40, "end_ftp_pct": 65, "cadence_target_rpm": null }
+      "start_ftp_pct": 40, "end_ftp_pct": 65, "cadence_target_rpm": null },
+    { "id": 2, "type": "active", "duration_seconds": 60,
+      "start_power_w": 120, "end_power_w": 140 }
   ]
 }
 ```
-Parser must be alias-tolerant like Sub3's (`WorkoutParser._parseJson`): `intervals|blocks`; `duration_seconds|duration|time`; `start_ftp_pct|ftp_pct|power_pct`; `end_ftp_pct` optional → flat; `cadence_target_rpm|cadence` optional; `type` default `'active'`; drop zero-duration blocks. `BikeInterval.pctAt(t)` linear lerp exactly like `WorkoutInterval.speedAt`.
+Parser must be alias-tolerant like Sub3's (`WorkoutParser._parseJson`): `intervals|blocks`; `duration_seconds|duration|time`; `start_ftp_pct|ftp_pct|power_pct`; `end_ftp_pct` optional → flat; `cadence_target_rpm|cadence` optional; `type` default `'active'`; drop zero-duration blocks.
+
+**Absolute watt targets.** A block may carry `start_power_w` / `end_power_w` (aliases `power_w`, `watts`) *instead of* the %FTP pair; `end_power_w` alone is ignored. The two shapes may be mixed freely in one file. This exists for the ramp test, whose top step must be able to climb past the FTP the rider has not measured yet.
+* `BikeInterval` holds nullable `startPowerW`/`endPowerW`; `targetWattsAt(t, ftp)` prefers absolute watts and otherwise returns `round(pctAt(t)/100 × ftp)`. The engine sends only this.
+* `pctAt(t, {ftp})` still drives display and zone colour: an absolute block derives its % from the rider's FTP (0% when no FTP is supplied — never NaN, never a crash). `avgPct({ftp})`/`maxPct({ftp})` follow.
+* Library metadata: `hasAbsoluteTargets` is true when the file's metadata says so or any block is absolute; for such workouts `intensityFactor`, `tssEstimate` and `maxFtpPct` are cached as null and computed at display time via `WorkoutStats.forIntervals(blocks, ftp)` (exact ramp mean-square `(a²+ac+c²)/3`, identical to the web builder), with the card chip labelled `watts`. A missing `max_ftp_pct` is never an error.
+* Preview points (`library_items.preview_points`) carry `{d, p, t, p0, p1}` plus `w0`/`w1` for absolute blocks, so cards can be rebuilt into `BikeInterval`s (`toPreviewPoint`/`fromPreviewPoint`) without re-reading the file. `_cacheVersion = 2`.
 
 ### 3.2 GPX
 Same minimal flavor as Sub3 (`<trkpt lat lon>` with optional `<ele>`): haversine cumulative distance, centered moving-average elevation smoothing (window 5), Open-Elevation augmentation at library-sync time for files without `<ele>` (copy `elevation_service.dart` + `_augmentGpxWithElevation` as-is). `interpolatePosition`/`interpolateElevation` copied from `workout_file.dart`.
@@ -52,7 +61,14 @@ Expose a `settingsProvider` (Notifier) so live screens react to FTP changes. Set
 ## 4. BLE Layer (`ble_service.dart` + `ftms_bike_service.dart`)
 Copy sub3's `BleService` structure (singleton, role slots, scan filtered by service UUIDs, `classifyDevice`, `connect(autoConnect: false, mtu: null)`, per-role `connectionState` watcher, auto-reconnect 10× progressive backoff `2+i s`). Roles: `trainer` (FTMS `0x1826`) and `heartRate` (`0x180D`).
 
-**Fix sub3's known reconnect gap:** after a successful mid-ride reconnect, re-run `discoverServices()` → `FtmsBikeService.instance.startListening()` → `requestControl()` → reset command dedupe sentinels (force target re-send). Surface a `reconnecting` flag through the connected-devices notifier so the live screen can show a small amber "reconnecting" chip instead of silently freezing.
+**Fix sub3's known reconnect gap:** after a successful reconnect, re-run `discoverServices()` and re-subscribe the notifications for that role — trainer: `startTrainerListening()` → `requestControl()` → reset command dedupe sentinels (force target re-send); HR: `startHrListening()`. Characteristic handles die with the connection, so a device that reconnects without re-subscribing comes back mute. Surface a `reconnecting` flag through the connected-devices notifier so the live screen can show a small amber "reconnecting" chip instead of silently freezing.
+
+**Heart-rate link ownership.** A watch (Garmin Forerunner) drops the BLE link within seconds if nobody is subscribed to its HR Measurement characteristic; a chest strap keeps notifying regardless. So the HR subscription is owned by the *connection*, not by the ride:
+* `BleService.connectDevice(heartRate)` calls `FtmsBikeService.startHrListening()` as soon as the sensor connects, and the subscription then lives for the whole app session — navigation, ride start and ride end never touch it. `startRide` only tops it up when `isHrListening` is false; `_finishRide` calls `stopTrainerListening()` (trainer data + control point only).
+* `stopHrListening()` is called from two places: `disconnectDevice(heartRate)`, and `_attemptReconnect` when it runs out of attempts — otherwise `isHrListening` would keep claiming a subscription that died with the link, and the next ride's top-up would skip re-subscribing.
+* **A frozen reading is not a reading.** Keeping the subscription alive means nothing clears `_lastHr` at ride end, so a strap whose battery dies mid-ride would otherwise have its last BPM recorded into every `RidePoint`, into avg/max HR and into the TCX for the rest of the ride — and the ride after. Every packet therefore (re)arms a `hrMaxAge` (10 s) timer; when it fires the reading drops to 0 and that zero is published on `hrStream`, so the ride records no HR and the chips fall back to `-- bpm`. `effectiveHrBpm`'s bike-HR fallback is gated on `isBikeStale()` for the same reason.
+* `willAutoReconnect(role)` is true for `heartRate` unconditionally and for `trainer` only while a ride is running — a watch that drops out between rides has to be back before the next one starts. Because HR now reconnects whatever the app is doing, each retry also checks `_stillPaired(device, role)`: an explicit disconnect empties the role's slot, and an in-flight loop stops rather than dragging the sensor back seconds after the user unpaired it.
+* Every decoded packet is pushed onto `FtmsBikeService.hrStream` (broadcast, replays the current reading to each new listener). `liveHeartRateProvider` maps it to `int?` so the Pair Devices card and the Library status chip show a red heart + `146 bpm`, and `-- bpm` until the first packet arrives.
 
 ### 4.1 Indoor Bike Data `0x2AD2` (notify) — full flag-walking parser
 Flags uint16 LE, then fields in this exact order when present (all LE, bounds-check every read like sub3 does):
@@ -93,7 +109,7 @@ One `Timer.periodic(1 s)` Notifier (`ActiveRideNotifier` / `ActiveRideState?`), 
 * Auto-finish paths always send FTMS Stop.
 
 ### 5.1 ERG mode
-Target watts each tick: `round(interval.pctAt(t) / 100 × ftp)`. Ramps therefore progress ~1 W at a time. Segment advancement identical to sub3. After the countdown: `requestControl → startOrResume → setTargetPower(first)`.
+Target watts each tick: `interval.targetWattsAt(t, ftp)` — absolute watts when the block has them, else `round(pctAt(t) / 100 × ftp)`. Ramps therefore progress ~1 W at a time. Segment advancement identical to sub3. After the countdown: `requestControl → startOrResume → setTargetPower(first)`.
 * **Power adherence tinting** (live POWER tile): |actual − target| ≤ 10 W → green tint; actual > target + 10 → red tint; actual < target − 10 → amber tint. Use a 3-second rolling average of power for the tint decision so it doesn't flicker.
 * **Spin alerts** (banner over the visualizer, auto-dismiss when resolved): sustained 5 s power > target+25 W → "Ease off — over target"; sustained 5 s power < target−25 W while cadence < 60 → "Spin faster — below target".
 * Optional route attachment: `routeFile` carried in state; every tick interpolate lat/lon/ele from integrated distance for telemetry; **no SIM commands are sent**. If the route runs out before the workout ends, hold the last position.
@@ -102,6 +118,13 @@ Target watts each tick: `round(interval.pctAt(t) / 100 × ftp)`. Ramps therefore
 
 ### 5.2 Free Ride (SIM)
 After countdown: `requestControl → startOrResume → first grade`. Each tick: distance += speed/3600; look-ahead **15 m**; compute grade between smoothed-elevation bracketing points (sub3 `_sendGpxIncline` logic, but signed); multiply by `trainer_difficulty/100`; clamp; dedupe; send `0x11`. Route complete (distance ≥ total) → auto-finish. No speed/power commands ever.
+
+**Ghost racing (§9, routes only).** `startRide` takes an optional `GhostTrace` decoded from the route's `pr_trace`; it is armed for SIM rides only (never for a workout, nor for a route merely attached to an ERG ride for its map) and carried through `copyWith` for the whole ride. `ActiveRideState` exposes three read-only derivations, all null/false without a ghost so a missing trace changes nothing:
+* `ghostProgress` — `ghost.distanceAt(elapsed) / route distance`, clamped 0–1, for the second map dot. Null when the route has no distance.
+* `ghostDeltaSeconds` — `ghost.deltaAt(elapsed, distance)` rounded: **the time difference at equal distance** (when the ghost passed the metre you are on now), positive ahead / negative behind. Null once you are further along than the ghost ever got.
+* `ghostFinished` — the ghost has run out of trace and is standing at the line.
+
+The engine itself is untouched: the ghost is pure state read by the UI, so a short, corrupt or missing trace can never affect commands or end a ride.
 
 ### 5.3 Just Ride
 No commands at all (skip requestControl). Runs until STOP.
@@ -113,45 +136,83 @@ A cyclist coasting or grabbing a bottle must NOT end the ride. If power ≤ 5 W 
 `RidePoint { elapsedSeconds, powerW, cadenceRpm, speedKmh, heartRate?, gradePct, targetPowerW?, cumulativeDistanceKm, latitude?, longitude?, altitude? }`. Altitude: route rides interpolate raw elevation; ERG-without-route and Just Ride → altitude stays null (flat trainer ride; do NOT synthesize climb from grade in ERG since grade is not simulated). Averages recomputed per tick (avg power over all points including zeros — cycling convention; avg HR over points with HR; NP via 30 s rolling mean of power → 4th power → mean → ^0.25, computed incrementally each tick, shown live as "NP").
 
 ## 6. Post-ride
-Summary grid (2 columns): Duration, Distance, **Avg Power, NP, IF (NP/FTP), TSS (dur/3600 × IF² × 100)**, Work kJ (Σpower/1000), Avg/Max HR, Avg Cadence, Elevation Gain (sum of positive altitude deltas; 0 for flat rides). Buttons identical to sub3: Upload to Strava / Discard / Save & Exit, `_ensureSaved` idempotent save (+TCX write + `ref.invalidate(statsProvider)`).
+Summary grid (2 columns): Duration, Distance, **Avg Power, NP, IF (NP/FTP), TSS (dur/3600 × IF² × 100)**, Work kJ (Σpower/1000), Avg/Max HR, Avg Cadence, Elevation Gain (sum of positive altitude deltas; 0 for flat rides). Title = the ride's display name.
 
-**FTP auto-detection (the app "learns" your FTP):** on save, compute best 20-min rolling average power; `estimated = round(best20 × 0.95)`. If workout displayName contains "Ramp Test", instead use `estimated = round(best60s × 0.75)`. If `estimated > current FTP` → dialog: "New FTP detected: NNN W (was MMM). Update profile?" [Not now / Update]. Never auto-lower.
+**"What does this mean?" help.** Nobody is born knowing what NP, IF or TSS are, so every tile with an entry in the shared glossary (`lib/widgets/metric_info.dart`) carries a small `(?)` next to its label and opens a plain-language dialog when tapped anywhere — the whole tile is the tap target, the `(?)` is only the cue. `MetricInfo.glossary` is a `Map<String, (String title, String body)>` + `showMetricInfo(context, key)`; `MetricInfo.has(key)` lets a tile take a nullable key and decide for itself. Entries: Average Power, NP, IF, TSS, Work (kJ), FTP, W/kg, Cadence, Elev. Gain, Avg/Max HR. The same widget is reused by the live 3×3 grid (AVG PW · NP · WORK · CLIMB · CADENCE · HR — the cue is skipped on POWER/TARGET/SPEED/DISTANCE/GRADE, which have no entry) and by the Settings FTP/W-per-kg hero card. Wording is pinned by `metric_info_test.dart`. Buttons: **Save TCX to Downloads** + **Share** (the export row), then Discard / Save & Exit, `_ensureSaved` idempotent save (+TCX write + `ref.invalidate(statsProvider)`). Both export actions save the session first, so Discard deletes it again. iOS has no Downloads folder: there the row is a single **Share TCX File** button.
 
-**Completion tracking (fix sub3's dead badges):** on save, `DatabaseService.recordCompletion(fileName, type, elapsedSeconds)` → `completion_count += 1`; for routes also `best_time_seconds = min(old, elapsed)` (only when the route was actually completed). Library badges then work as designed.
+**FTP auto-detection (the app "learns" your FTP):** on save, compute best 20-min rolling average power; `estimated = round(best20 × 0.95)`. If workout displayName contains "Ramp Test", instead use `estimated = round(best60s × 0.75)`. If `estimated > current FTP` → dialog. The dialog states its basis, not just a number: `Best minute 250 W → FTP 188 W (was 111 W).` plus a plain-language line explaining the 75%/95% rule, then "Update your profile?" [Not now / Update]. `RideMath.estimateFtp` returns an `FtpEstimate { ftpW, bestAvgPowerW, windowSeconds }` carrying `basis`/`explanation`. Never auto-lower.
 
-## 7. TCX + Strava
+**Completion tracking:** a completion is only earned by a ride that actually finished — `ActiveRideState.earnsCompletion`:
+* route (SIM): covered distance ≥ **99%** of the route distance (`routeCompleted`);
+* workout (ERG): elapsed ≥ **99%** of the planned duration (`workoutCompleted`);
+* Just Ride: never — there is nothing to complete.
+
+Only then does save call `DatabaseService.recordCompletion(fileName, type, elapsedSeconds, prTrace)` → `completion_count += 1`, and for routes `best_time_seconds = min(old, elapsed)`. A quit-early ride still saves to history, it just earns no badge and can never set a PR. Discard reverts the bump via `restoreCompletion`.
+
+**PR trace (§9):** a finished route ride also hands `recordCompletion` its own distance trace (`GhostTrace.fromDistances([0, ...telemetry cumulative metres]).toJson()`). It is written **only when the ride sets a new best** — `DatabaseService.isNewBest(type, elapsedSeconds, currentBestSeconds)`, the same rule the best time follows — so the ghost always belongs to the current PR. Discard restores the previous count, best time and trace together.
+
+## 7. TCX + Export
 `TcxGenerator` copied from sub3 with cycling deltas:
-* `Activity Sport="Biking"`, Creator `FTP4 App with barometer`.
+* `Activity Sport="Biking"`, Creator `FTP4 App with barometer` (kept: the files are still importable by hand, and the barometer string makes elevation trusted).
 * Per trackpoint: Time, Position (when route), AltitudeMeters (when non-null), DistanceMeters, HeartRateBpm, **`<Cadence>` (base TCX element, bike cadence)**, Extensions/TPX (`ActivityExtension/v2`) with `<Speed>` m/s and **`<Watts>`**.
 * Same manual ISO-8601-UTC-ms formatter; `startTime = now − elapsedSeconds` (pauses collapsed).
-Upload (StravaService, copied): multipart `POST /api/v3/uploads` with `data_type=tcx`, **`sport_type=VirtualRide`**, **`trainer=1`** (sub3 documented but forgot it), name `FTP4 <displayName>`, description `Uploaded from FTP4`. After 201, **poll `GET /uploads/{id}`** up to 5× every 2 s: `error` non-null → surface it; `activity_id` non-null → success; else accept optimistically. OAuth identical to sub3 but scheme `ftp4` / host `ftp4.app`; README documents creating a Strava API app with callback domain `ftp4.app`. On Linux, where custom-scheme callbacks aren't practical, fall back to `FlutterWebAuth2` with an `http://localhost` loopback callback (Strava whitelists localhost redirect URIs); if that fails, show a paste-the-code dialog (auth URL opened via url_launcher with `redirect_uri=http://localhost`). Secrets: `.env` asset with `STRAVA_CLIENT_ID`/`STRAVA_CLIENT_SECRET`, `.env.example` committed, `launchOAuth` throws a helpful message when unset.
+
+**There is no upload integration.** Rides leave the app as files, from the post-ride summary and from every history row (3-dot menu + long-press sheet):
+* `TcxFileManager.exportToDownloads(sessionId, fileName)` → the short display path (`Download/FTP4_Ride_2026-08-12.tcx`), shown in a snackbar as `Saved to <path>`; never an absolute path.
+  * **Android** — MethodChannel `com.gapp.ftp4/exports`, method `saveToDownloads(fileName, mimeType, content)` in `MainActivity.kt`: API 29+ inserts into `MediaStore.Downloads` with `RELATIVE_PATH = DIRECTORY_DOWNLOADS` and `IS_PENDING`, then reports the name MediaStore actually stored (it de-duplicates as `file (1).tcx`); below 29 it writes into `getExternalStoragePublicDirectory(DIRECTORY_DOWNLOADS)`, de-duplicates itself, and calls `MediaScannerConnection.scanFile`. `WRITE_EXTERNAL_STORAGE` is declared with `maxSdkVersion="28"` and requested at runtime on those devices; failures come back as a `PlatformException` with a readable message.
+  * **Desktop** — `getDownloadsDirectory()` (documents dir if null), appending ` (1)`, ` (2)` … on collision (`uniqueFileName`). macOS needs the `com.apple.security.files.downloads.read-write` entitlement to reach the real `~/Downloads`.
+  * **iOS** — no Downloads folder: `supportsDownloads` is false, the Save action is not offered, and the UI says the share sheet is how a file is kept.
+* `TcxFileManager.shareTcx(sessionId, fileName)` stages a copy under the readable export name — in `getTemporaryDirectory()`, **never** `Directory.systemTemp`, which on Android is the hard-coded `/data/local/tmp` an app UID cannot write to — and hands it to `share_plus` (with a `sharePositionOrigin` so iPad's popover has an anchor).
+* `TcxFileManager.supportsShare` is false on Linux, where `share_plus` has only a dart-only stub whose `shareXFiles` throws `UnimplementedError`. The released Linux tarball therefore shows Save to Downloads alone; every other platform shows both.
+* Export file name: `FTP4_<display name>_<yyyy-MM-dd>.tcx`, sanitised.
 
 ## 8. Library & Sync
-Copy `github_service.dart` (base `https://api.github.com/repos/ganeshapp/FTP4/contents/contents`, folders `workouts` + `routes`), `library_sync_service.dart` (SHA diff, `_cacheVersion = 1`, metadata + preview extraction, elevation augmentation), `library_provider.dart` (cache-first + incremental background sync), `database_service.dart` (db `ftp4.db` v1: same `library_items` schema; `ride_sessions` table: `id, date, file_name, type ('workout'|'route'|'free'), duration_seconds, distance_km, avg_power, np_power, tss, avg_hr, avg_cadence, avg_speed, elevation_gain, is_uploaded_to_strava`).
-Workout metadata cached: name, description, totalDurationSeconds, intensityFactor, tssEstimate, maxFtpPct, intervalCount. Preview points: workouts → `[{d, p, t}]` (duration, avg %FTP, type); routes → downsampled `[lat,lon]` ≤ 80 (same as sub3).
+Copy `github_service.dart` (base `https://api.github.com/repos/ganeshapp/FTP4/contents/contents`, folders `workouts` + `routes`), `library_sync_service.dart` (SHA diff, `_cacheVersion = 2`, metadata + preview extraction, elevation augmentation; `completion_count`, `best_time_seconds` and `pr_trace` are carried across the replace-upsert), `library_provider.dart` (cache-first + incremental background sync), `database_service.dart`.
+
+**DB `ftp4.db`, version 2.**
+* `library_items`: `id, name, type, file_path, completion_count, best_time_seconds, sha, metadata_json, preview_points, pr_trace`.
+* `pr_trace` (§9) holds the best-ride distance trace the ghost is raced against. Format: `{"v":1,"step":<seconds between samples>,"total":<PR seconds>,"m":[<cumulative metres>, ...]}` — one sample per second, thinned by keeping every `step`-th second so a trace never exceeds 1800 points (a few kB even for a long ride); the last sample is always the true finish and `total` times the final segment. A bare JSON array is also accepted and read as one sample per second. `GhostTrace.decode` returns null for a missing, corrupt or too-short value — a bad trace means no ghost, never a crash.
+* `ride_sessions`: `id, date, file_name, display_name, type ('workout'|'route'|'free'), duration_seconds, distance_km, avg_power, np_power, tss, avg_hr, avg_cadence, avg_speed, elevation_gain, is_uploaded_to_strava`.
+* `is_uploaded_to_strava` is dead: never read, never written, kept only so upgraded and fresh installs share one schema (the table is never rebuilt).
+* Migration v1 → v2 (`DatabaseService.migrate`, one `ALTER TABLE ... ADD COLUMN` each): `ride_sessions.display_name`, `library_items.pr_trace`.
+* `display_name` (§2) is written with every new session from the parsed name the Library shows. Rows saved before the column existed are back-filled at read time from `library_items` by file name (`applyDisplayNames`); anything still missing falls back to `RideSession.title`, which strips the extension and turns `_` into a space (`just_ride` → `Just Ride`). It is used in history rows, export file names and the post-ride title.
+
+Workout metadata cached: name, description, totalDurationSeconds, intensityFactor, tssEstimate, maxFtpPct, hasAbsoluteTargets, intervalCount (see §3.1 for what absolute-watt workouts cache instead). Preview points: workouts → `BikeInterval.toPreviewPoint()` per block; routes → downsampled `[lat,lon]` ≤ 80 (same as sub3).
 
 ## 9. Screens (mirror sub3 file-for-file)
-* `home_shell.dart` — 4 tabs: Library / Dashboard / Stats / Settings.
-* `library_screen.dart` — tabs **Workouts / Routes**. Workout cards: zone-colored mini bar chart (`_MiniBarPainter` with zone colors from avg %FTP), duration + IF + TSS + `Nx` completion badge. Route cards: mini route outline, distance, elevation gain, PR badge (best time). Tap workout → bottom sheet: "Start Workout" + "Choose route for virtual map (optional)" (list of downloaded routes + "No route") → live. Tap route → "Start Free Ride" (difficulty shown, link to Settings to change). 
-* `dashboard_screen.dart` — trainer + HRM status cards, FTP/W-per-kg tile, **Just Ride** button, hint text.
-* `device_pairing_screen.dart` — sub3 clone (roles: Smart Trainer / Heart Rate).
+* `home_shell.dart` — **3 tabs: Library / Stats / Settings**, Library first and the default. There is no Dashboard tab: it could not do anything (pairing lives in Settings), so its useful parts moved onto the Library. Tab indices come from `HomeTab` (`library` 0 / `stats` 1 / `settings` 2) in `navigation_provider.dart` — no literal indices at jump sites.
+* `library_screen.dart` — a compact **status strip** above the tabs (one row, three chips): trainer (name / `Tap to pair` / `Connecting...` / `Reconnecting...`) · heart rate (live `146 bpm`, `-- bpm` before the first packet) — both tap → Pair Devices — and FTP + W/kg, tap → Settings. **Just Ride** sits on this screen as a clearly secondary action: a small outlined extended FAB bottom-right (the list carries 84 px of bottom padding so it never covers a card); picking a workout or a route stays the primary flow. Then tabs **Workouts / Routes**. Workout cards: zone-colored mini bar chart (`_MiniBarPainter`, zone colors from each block's avg %FTP — derived from the rider's FTP for absolute-watt blocks), duration + IF + TSS + `Nx` completion badge, plus a `watts` chip when the workout uses absolute targets (its sheet then notes that IF/TSS are estimates at the current FTP). Route cards: mini route outline, distance, elevation gain, PR badge (best time — which also signals that a ghost is available). Tap workout → bottom sheet: "Start Workout" + **one** "VIRTUAL MAP ROUTE (OPTIONAL)" row showing the chosen route (thumbnail, name, `12.4 km · 210 m gain`, chevron) or "No route"; tapping it opens the route picker. Tap route → "Start Free Ride" (difficulty shown, link to Settings to change).
+* `route_picker_screen.dart` — the full-screen route chooser behind that row. A radio list is pleasant with three routes and unusable with fifty, so: a search field (case-insensitive substring of the *display* name — riders search "Hillview", never `route1152412195.gpx`), **"No route" pinned above the list** so clearing the attachment never means scrolling, then the matches as rows with the Library's own mini-map thumbnail, distance + climb, and a cyan tick on the current choice. Picking pops a `RoutePick`; backing out pops nothing and leaves the choice alone. The thumbnail, the `preview_points` decode and the `12.4 km · 210 m gain` line live in `lib/widgets/route_thumbnail.dart` so the cards, the sheet row and the picker all draw the same thing.
+* `device_pairing_screen.dart` — sub3 clone (roles: Smart Trainer / Heart Rate). The connected HR card shows a red heart + live BPM beside the sensor name (`-- bpm` until the first packet), so you can watch the strap or watch working before you start.
 * `live_ride_screen.dart` — countdown ("GET READY" + red digit) → dashboard:
   1. Top row: elapsed timer (amber when paused) · ride name.
-  2. **Visualizer (h ≈ 140)**: ERG → zone-colored interval profile (trapezoid ramps!) with red progress dot + a thin white current-position target line; Free Ride → top-down route map (h 90) stacked over **smoothed elevation area chart (h 60) with red playhead** (the "know what's coming" view); Just Ride → simple live power sparkline of the last 5 min.
-  3. Free ride: distance progress bar (done red / left / total) — sub3 style.
-  4. **3×3 metric grid**: ERG → POWER (adherence-tinted) · TARGET · CADENCE / HR · SPEED · DISTANCE / AVG PW · NP · KJ. Free/Just → POWER · GRADE (or AVG PW) · CADENCE / HR · SPEED · DISTANCE / AVG PW · NP · CLIMB. HR value colored by HR zone (5-zone from max HR: gray <60%, blue 60–70, green 70–80, orange 80–90, red 90+); POWER label small-caps shows current power zone name (colored).
+  2. **Visualizer (h ≈ 140)**: ERG → zone-colored interval profile (trapezoid ramps!) with red progress dot + a thin white current-position target line; Free Ride → top-down route map (h 90) stacked over **smoothed elevation area chart (h 60) with red playhead** (the "know what's coming" view); Just Ride → simple live power sparkline of the last 5 min. On a route with a ghost the map also carries a **second, dimmer dot** (white at 55% with a soft glow, drawn under the red "you" dot so the two are never confused) at `ghostProgress`.
+  3. Free ride: distance progress bar (done red / left / total) — sub3 style. Directly under it, when and only when a ghost is armed, the **delta chip**: `▲ 0:12 ahead of PR` in green, `▼ 0:05 behind PR` in amber, `PR finished` in grey once you are past the ghost's furthest point, plus a `· ghost finished` tail once the ghost's own trace has run out. Same wording and colours as sub3.
+  4. **3×3 metric grid**: ERG → POWER (adherence-tinted) · TARGET · CADENCE / HR · SPEED · DISTANCE / AVG PW · NP · KJ. Free/Just → POWER · GRADE (or AVG PW) · CADENCE / HR · SPEED · DISTANCE / AVG PW · NP · CLIMB. HR value colored by HR zone (5-zone from max HR: gray <60%, blue 60–70, green 70–80, orange 80–90, red 90+); POWER label small-caps shows current power zone name (colored). Tiles with a glossary entry carry the same `(?)` cue as the summary (§6).
   5. Manual-control toggle (ERG only) · STOP → inline CONFIRM STOP (64 px) + PAUSE/RESUME — sub3 UX verbatim.
-* `post_ride_screen.dart`, `stats_screen.dart` (volume cards get distance + time + **TSS** totals; history rows show avg power + TSS + upload badge; Export TCX / Delete), `settings_screen.dart` (Devices / Account: Strava switch / Profile: FTP, Weight, Max HR, Trainer Difficulty slider / About: links to `https://www.gapp.in/FTP4/` builder + developer site), `about_screen.dart` (bike icon, "Indoor Cycling Zapp", version, features, links).
+* `post_ride_screen.dart`, `stats_screen.dart` (volume cards get distance + time + **TSS** totals; history rows show the ride's display name with avg power + TSS + distance; row menu / long-press sheet: Save to Downloads · Share · Delete), `settings_screen.dart` (FTP/W-per-kg hero card — each half tappable for its plain-language explanation — then Devices / Profile: FTP, Weight, Max HR, Trainer Difficulty slider / About: links to `https://www.gapp.in/FTP4/` builder + developer site), `about_screen.dart` (bike icon, "Indoor Cycling Zapp", version, features, links).
 
 ## 10. Platform config
-* Android: manifest = sub3's BLE permission block verbatim (minus WRITE_EXTERNAL_STORAGE/gallery), + `ftp4` scheme intent-filter; `minSdk 24`; applicationId `com.gapp.ftp4`; label FTP4. Release signed with debug key (GitHub-release sideloading, like sub3).
+* Android: manifest = sub3's BLE permission block verbatim, plus `WRITE_EXTERNAL_STORAGE` with `android:maxSdkVersion="28"` for the pre-MediaStore Downloads write (§7). No deep-link intent-filter. `minSdk 24`; applicationId `com.gapp.ftp4`; label FTP4. `MainActivity.kt` hosts the `com.gapp.ftp4/exports` MethodChannel. Release signed with debug key (GitHub-release sideloading, like sub3).
 * iOS: `NSBluetoothAlwaysUsageDescription`/`NSBluetoothPeripheralUsageDescription` — "FTP4 needs Bluetooth to connect to your smart trainer and heart rate monitor."
-* macOS: sandbox entitlements `com.apple.security.device.bluetooth`, `com.apple.security.network.client` (both Debug and Release entitlement files); Info.plist Bluetooth usage string + `CFBundleURLTypes` for `ftp4` scheme.
-* Linux: no manifest needed (BlueZ via flutter_blue_plus); README notes `libsecret-1-0`/`gnome-keyring` for token storage and BlueZ requirement.
-* `.gitignore`: Flutter template + `.env`, `*.apk`, and (unlike sub3) do NOT ignore `*.json`/`*.gpx` blanketly — instead ignore nothing content-related (the app repo contains no sample files).
+* macOS: sandbox entitlements `com.apple.security.device.bluetooth`, `com.apple.security.network.client`, `com.apple.security.files.downloads.read-write` (both Debug and Release entitlement files — without the last one a sandboxed build writes into its container instead of the real `~/Downloads`); Info.plist Bluetooth usage string. No `CFBundleURLTypes`.
+* Linux: no manifest needed (BlueZ via flutter_blue_plus); README notes the BlueZ requirement. CI needs only `ninja-build` + `libgtk-3-dev`.
+* `.gitignore`: Flutter template + `*.apk`, and (unlike sub3) do NOT ignore `*.json`/`*.gpx` blanketly — instead ignore nothing content-related (the app repo contains no sample files).
 
 ## 11. Versioning & release
 `pubspec.yaml` `version: 1.0.0+1` and **bump it every release** (sub3 forgot). Tags `vX.Y.Z`, commit style `vX.Y.Z: summary`. Release assets: `ftp4-arm64-v8a.apk`, `ftp4-armeabi-v7a.apk`, `ftp4-x86_64.apk` (via `flutter build apk --split-per-abi --release`), plus CI-built `FTP4-macos.zip` and `FTP4-linux-x64.tar.gz` from `.github/workflows/release.yml` (tag-triggered: ubuntu runner → apk? no — macos runner builds macOS, ubuntu runner builds Linux; Android built on ubuntu runner too as a check). APKs never committed to git.
 
 ## 12. Tests (`test/`)
-Pure unit tests in sub3 style: model round-trips (BikeInterval lerp, session toMap/fromMap), workout JSON parser (canonical + alias + junk tolerance), FTMS encoders (`encodeTargetPower(200)` → bytes `[0x05, 0xC8, 0x00]`; `encodeSimGrade(5.0)` → grade bytes `0xF4 0x01`; negative grade two's complement; clamps), zone classification boundaries, NP/IF/TSS math on synthetic telemetry, TCX generation (Sport="Biking", `<Watts>`, `<Cadence>`, m/s conversion, ISO timestamps, null-field omission), FTP estimation (20-min best × 0.95, ramp 60 s × 0.75).
+Pure unit tests in sub3 style:
+* `models_test.dart` — BikeInterval lerp, absolute-watt targets and the preview-point round-trip, `WorkoutStats` (IF/TSS incl. exact ramp mean-square, absolute blocks scored at the rider's FTP), session/library round-trips and display-name fallbacks.
+* `workout_parser_test.dart` — canonical + alias + junk tolerance, absolute watts (`start_power_w`/`end_power_w`/`power_w`/`watts`, mixed files, `end_power_w` alone ignored), GPX + smoothing.
+* `completion_test.dart` — the 99% route/workout completion rules, Just Ride never counting.
+* `database_test.dart` — the v1 → v2 migration against the real v1 schema (columns added, rows kept, Strava column untouched, re-run is a no-op), the display-name back-fill, and `isNewBest` (first finish takes the PR, only a faster one takes it again, workouts and zero-length rides never do).
+* `ghost_trace_test.dart` — the §9 ghost: building a trace (one sample per second, ≤ 1800 points with the true finish kept, nothing at all from a ride too short), JSON round-trip and the never-throw decode (null, empty, junk, missing/short/non-numeric `m`, step 0, bare array), `distanceAt` interpolation including a two-point trace and freezing past the end, `timeAtDistance` including a stalled ghost and being null past the ghost's furthest point, the ahead/behind delta, and the state getters (no ghost → nothing shown, progress fraction, freeze at the line, whole-second delta, never armed for a workout or a route without points, and surviving `copyWith`).
+* `route_picker_test.dart` — the picker's search (empty query keeps the order, case-insensitive substring of the display name, no match ⇒ empty list, file names are not searchable) and the `12.4 km · 1036 m gain` row line.
+* `tcx_export_test.dart` — export file naming/sanitising and desktop ` (1)`, ` (2)` collision handling.
+* `ftms_bike_service_test.dart` — encoders (`encodeTargetPower(200)` → `[0x05, 0xC8, 0x00]`; `encodeSimGrade(5.0)` → grade bytes `0xF4 0x01`; negative grade two's complement; clamps).
+* `hr_lifecycle_test.dart` — the §4 heart-rate rules: a packet reaches `lastHr`/`effectiveHrBpm`/`hrStream`, `stopTrainerListening()` (what ending a ride calls) leaves the reading alone, only `stopHrListening()` clears it, a malformed packet keeps the last good one, and `willAutoReconnect` is always true for HR but ride-scoped for the trainer. `receiveHrPacketForTest` is the `@visibleForTesting` seam that stands in for the radio.
+* `metric_info_test.dart` — the glossary covers exactly the metrics the tiles explain, `has()` rejects null/unknown keys, and the agreed plain-language copy is pinned verbatim.
+* `navigation_test.dart` — three tabs, distinct in-range indices, Library is the default, and the Library→Settings jump lands on Settings.
+* `zones_test.dart`, `ride_math_test.dart` (NP/IF/TSS on synthetic telemetry, FTP estimation 20-min × 0.95 / ramp 60 s × 0.75 and the estimate's stated basis), `tcx_generator_test.dart` (Sport="Biking", `<Watts>`, `<Cadence>`, m/s conversion, ISO timestamps, null-field omission).

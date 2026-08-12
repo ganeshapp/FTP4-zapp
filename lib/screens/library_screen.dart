@@ -1,17 +1,21 @@
-import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../models/ghost_trace.dart';
 import '../models/library_item.dart';
 import '../models/ride_file.dart';
+import '../providers/ble_provider.dart';
 import '../providers/library_provider.dart';
 import '../providers/navigation_provider.dart';
 import '../providers/ride_provider.dart';
 import '../providers/settings_provider.dart';
 import '../services/workout_parser.dart';
 import '../theme/zones.dart';
+import '../widgets/route_thumbnail.dart';
+import 'device_pairing_screen.dart';
 import 'live_ride_screen.dart';
+import 'route_picker_screen.dart';
 
 class LibraryScreen extends StatelessWidget {
   const LibraryScreen({super.key});
@@ -20,30 +24,39 @@ class LibraryScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return DefaultTabController(
       length: 2,
-      child: Column(
+      child: Stack(
         children: [
-          const TabBar(
-            tabs: [
-              Tab(text: 'Workouts'),
-              Tab(text: 'Routes'),
+          Column(
+            children: [
+              const _DeviceStatusStrip(),
+              const TabBar(
+                tabs: [
+                  Tab(text: 'Workouts'),
+                  Tab(text: 'Routes'),
+                ],
+              ),
+              Expanded(
+                child: TabBarView(
+                  children: [
+                    _LibraryTab(
+                      itemsProvider: workoutsProvider,
+                      emptyIcon: Icons.fitness_center,
+                      emptyLabel: 'No workouts found',
+                    ),
+                    _LibraryTab(
+                      itemsProvider: routesProvider,
+                      emptyIcon: Icons.terrain,
+                      emptyLabel: 'No routes found',
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
-          Expanded(
-            child: TabBarView(
-              children: [
-                _LibraryTab(
-                  itemsProvider: workoutsProvider,
-                  emptyIcon: Icons.fitness_center,
-                  emptyLabel: 'No workouts found',
-                ),
-                _LibraryTab(
-                  itemsProvider: routesProvider,
-                  emptyIcon: Icons.terrain,
-                  emptyLabel: 'No routes found',
-                ),
-              ],
-            ),
-          ),
+          // Just Ride is deliberately secondary: picking a workout or a route
+          // is the primary flow, so it floats out of the way instead of
+          // taking the top of the screen.
+          const Positioned(right: 16, bottom: 16, child: _JustRideButton()),
         ],
       ),
     );
@@ -77,16 +90,21 @@ class _LibraryTab extends ConsumerWidget {
           return _EmptyView(icon: emptyIcon, label: emptyLabel);
         }
 
+        // Absolute-watt workouts are scored against the rider's current FTP.
+        final ftp = ref.watch(settingsProvider).ftpW;
+
         return RefreshIndicator(
           onRefresh: () => ref.read(itemsProvider.notifier).refreshFromCloud(),
           child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            // Bottom padding clears the floating Just Ride button.
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 84),
             itemCount: items.length,
             separatorBuilder: (_, __) => const SizedBox(height: 10),
             itemBuilder: (context, index) {
               final item = items[index];
               return _RichCard(
                 item: item,
+                ftp: ftp,
                 onStart: item.isDownloaded
                     ? () => item.type == LibraryItemType.workout
                         ? _showWorkoutSheet(context, ref, item)
@@ -101,27 +119,235 @@ class _LibraryTab extends ConsumerWidget {
   }
 }
 
-// ── Launch flows ──
+// ── Device status strip (Library is home, so status lives here) ──
 
-String _libDisplayName(LibraryItem item) {
-  if (item.metadataJson != null) {
-    try {
-      final meta = jsonDecode(item.metadataJson!) as Map<String, dynamic>;
-      if (meta['name'] != null) return meta['name'].toString();
-    } catch (_) {}
+class _DeviceStatusStrip extends ConsumerWidget {
+  const _DeviceStatusStrip();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final devices = ref.watch(connectedDevicesProvider);
+    final settings = ref.watch(settingsProvider);
+    final bpm = ref.watch(liveHeartRateProvider).valueOrNull;
+
+    String trainerLabel;
+    Color trainerColor;
+    if (devices.isTrainerConnected) {
+      final name = devices.trainer?.platformName ?? '';
+      trainerLabel = name.isNotEmpty ? name : 'Connected';
+      trainerColor = Colors.green;
+    } else if (devices.isConnectingTrainer || devices.isReconnectingTrainer) {
+      trainerLabel =
+          devices.isReconnectingTrainer ? 'Reconnecting...' : 'Connecting...';
+      trainerColor = Colors.amber;
+    } else {
+      trainerLabel = 'Tap to pair';
+      trainerColor = Colors.white38;
+    }
+
+    String hrLabel;
+    Color hrColor;
+    if (devices.isHrConnected) {
+      hrLabel = bpm != null ? '$bpm bpm' : '-- bpm';
+      hrColor = Colors.redAccent;
+    } else if (devices.isConnectingHr || devices.isReconnectingHr) {
+      hrLabel = devices.isReconnectingHr ? 'Reconnecting...' : 'Connecting...';
+      hrColor = Colors.amber;
+    } else {
+      hrLabel = 'Tap to pair';
+      hrColor = Colors.white38;
+    }
+
+    final wPerKg = settings.wPerKg;
+    final ftpLabel = wPerKg != null
+        ? '${settings.ftpW} W · ${wPerKg.toStringAsFixed(2)} W/kg'
+        : '${settings.ftpW} W';
+
+    void openPairing() {
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const DevicePairingScreen()),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: _StatusChip(
+              icon: Icons.pedal_bike,
+              label: trainerLabel,
+              color: trainerColor,
+              onTap: openPairing,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: _StatusChip(
+              icon: Icons.favorite,
+              label: hrLabel,
+              color: hrColor,
+              onTap: openPairing,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: _StatusChip(
+              icon: Icons.bolt,
+              label: ftpLabel,
+              color: Theme.of(context).colorScheme.primary,
+              onTap: () => ref.read(navigationIndexProvider.notifier).state =
+                  HomeTab.settings,
+            ),
+          ),
+        ],
+      ),
+    );
   }
-  return item.name
-      .replaceAll(RegExp(r'\.(json|gpx)$'), '')
-      .replaceAll('_', ' ');
 }
 
-Map<String, dynamic>? _libMeta(LibraryItem item) {
-  if (item.metadataJson == null) return null;
-  try {
-    return jsonDecode(item.metadataJson!) as Map<String, dynamic>;
-  } catch (_) {
-    return null;
+class _StatusChip extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _StatusChip({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: color.withValues(alpha: 0.25)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: color,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
+}
+
+// ── Just Ride (secondary action) ──
+
+class _JustRideButton extends ConsumerStatefulWidget {
+  const _JustRideButton();
+
+  @override
+  ConsumerState<_JustRideButton> createState() => _JustRideButtonState();
+}
+
+class _JustRideButtonState extends ConsumerState<_JustRideButton> {
+  /// Guards Just Ride: startRide awaits a real BLE subscribe round-trip, so
+  /// an unguarded double-tap would start two rides and push two screens.
+  bool _starting = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return FloatingActionButton.extended(
+      onPressed: _starting ? null : _startJustRide,
+      backgroundColor: const Color(0xFF2C2C2C),
+      foregroundColor: Colors.white70,
+      elevation: 2,
+      icon: const Icon(Icons.pedal_bike, size: 20),
+      label: Text(
+        'Just Ride',
+        style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600),
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: Colors.white24),
+      ),
+    );
+  }
+
+  Future<void> _startJustRide() async {
+    if (_starting) return;
+    setState(() => _starting = true);
+    try {
+      await ref
+          .read(activeRideProvider.notifier)
+          .startRide(mode: RideMode.free);
+      if (mounted) {
+        await Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const LiveRideScreen()),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+}
+
+// ── Launch flows ──
+
+/// The cached interval blocks behind a workout's preview, used for the mini
+/// bar chart and — for absolute-watt workouts — for IF/TSS at the rider's
+/// current FTP.
+List<BikeInterval> _previewIntervals(LibraryItem item) {
+  final raw = decodePreviewPoints(item);
+  if (raw == null) return const [];
+  try {
+    return raw
+        .whereType<Map>()
+        .map(BikeInterval.fromPreviewPoint)
+        .where((i) => i.durationSeconds > 0)
+        .toList();
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// Workout numbers for cards and sheets: the builder's cached IF/TSS for
+/// %FTP workouts, recomputed at the rider's FTP when the workout is written
+/// in absolute watts.
+({double? intensityFactor, double? tss, bool absolute}) _workoutNumbers(
+    LibraryItem item, int ftp) {
+  final meta = item.metadata;
+  final absolute = meta?['hasAbsoluteTargets'] == true;
+  if (!absolute) {
+    return (
+      intensityFactor: (meta?['intensityFactor'] as num?)?.toDouble(),
+      tss: (meta?['tssEstimate'] as num?)?.toDouble(),
+      absolute: false,
+    );
+  }
+  final intervals = _previewIntervals(item);
+  if (intervals.isEmpty) {
+    return (intensityFactor: null, tss: null, absolute: true);
+  }
+  final stats = WorkoutStats.forIntervals(intervals, ftp);
+  return (
+    intensityFactor: stats.intensityFactor,
+    tss: stats.tss,
+    absolute: true,
+  );
 }
 
 Future<void> _launchRide(
@@ -138,10 +364,14 @@ Future<void> _launchRide(
     if (routeItem?.filePath != null) {
       routeFile = await WorkoutParser.parseFile(routeItem!.filePath!);
     }
+    // Arm the ghost (§9) for the route being ridden, and only when it has a
+    // PR trace. A missing or unreadable trace simply means no ghost.
+    final ghost = mode == RideMode.sim ? GhostTrace.decode(item.prTrace) : null;
     await ref.read(activeRideProvider.notifier).startRide(
           mode: mode,
           rideFile: file,
           routeFile: routeFile,
+          ghost: ghost,
         );
     if (context.mounted) {
       Navigator.of(context).push(
@@ -158,10 +388,10 @@ Future<void> _launchRide(
 }
 
 /// Workout tap → bottom sheet: Start Workout + optional route attachment
-/// for the virtual Strava map.
+/// for the virtual map.
 Future<void> _showWorkoutSheet(
     BuildContext context, WidgetRef ref, LibraryItem item) async {
-  final meta = _libMeta(item);
+  final meta = item.metadata;
   final routes = (ref.read(routesProvider).valueOrNull ?? [])
       .where((r) => r.isDownloaded)
       .toList();
@@ -169,8 +399,10 @@ Future<void> _showWorkoutSheet(
 
   final description = meta?['description'] as String?;
   final dur = (meta?['totalDurationSeconds'] as num?)?.toInt() ?? 0;
-  final intensity = (meta?['intensityFactor'] as num?)?.toDouble();
-  final tss = (meta?['tssEstimate'] as num?)?.toDouble();
+  final ftp = ref.read(settingsProvider).ftpW;
+  final numbers = _workoutNumbers(item, ftp);
+  final intensity = numbers.intensityFactor;
+  final tss = numbers.tss;
 
   await showModalBottomSheet<void>(
     context: context,
@@ -199,7 +431,7 @@ Future<void> _showWorkoutSheet(
               ),
               const SizedBox(height: 14),
               Text(
-                _libDisplayName(item),
+                item.displayName,
                 style: Theme.of(ctx).textTheme.titleLarge,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -221,6 +453,8 @@ Future<void> _showWorkoutSheet(
                 children: [
                   if (dur > 0)
                     _InfoChip(icon: Icons.timer_outlined, text: _fmtDur(dur)),
+                  if (numbers.absolute)
+                    _InfoChip(icon: Icons.flash_on, text: 'watts'),
                   if (intensity != null)
                     _InfoChip(
                         icon: Icons.speed,
@@ -229,6 +463,15 @@ Future<void> _showWorkoutSheet(
                     _InfoChip(icon: Icons.bolt, text: 'TSS ${tss.round()}'),
                 ],
               ),
+              if (numbers.absolute) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Targets are fixed watts, not a share of your FTP. '
+                  'IF and TSS are estimates at your current FTP of $ftp W.',
+                  style: GoogleFonts.inter(
+                      fontSize: 11, color: Colors.white38, height: 1.4),
+                ),
+              ],
               const SizedBox(height: 18),
               Text(
                 'VIRTUAL MAP ROUTE (OPTIONAL)',
@@ -247,27 +490,20 @@ Future<void> _showWorkoutSheet(
                       GoogleFonts.inter(fontSize: 12, color: Colors.white38),
                 )
               else
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 180),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      children: [
-                        _RouteChoiceTile(
-                          label: 'No route',
-                          selected: selectedRoute == null,
-                          onTap: () =>
-                              setSheetState(() => selectedRoute = null),
-                        ),
-                        for (final r in routes)
-                          _RouteChoiceTile(
-                            label: _libDisplayName(r),
-                            selected: selectedRoute == r,
-                            onTap: () =>
-                                setSheetState(() => selectedRoute = r),
-                          ),
-                      ],
-                    ),
-                  ),
+                // One row, whatever the library holds: the choosing happens
+                // on its own searchable screen.
+                _RouteAttachmentRow(
+                  route: selectedRoute,
+                  onTap: () async {
+                    final pick = await Navigator.of(ctx).push<RoutePick>(
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            RoutePickerScreen(selected: selectedRoute),
+                      ),
+                    );
+                    if (pick == null) return; // backed out: keep the choice
+                    setSheetState(() => selectedRoute = pick.route);
+                  },
                 ),
               const SizedBox(height: 18),
               SizedBox(
@@ -301,7 +537,7 @@ Future<void> _showWorkoutSheet(
 /// trainer difficulty and a jump to Settings to change it.
 Future<void> _showRouteSheet(
     BuildContext context, WidgetRef ref, LibraryItem item) async {
-  final meta = _libMeta(item);
+  final meta = item.metadata;
   final difficulty = ref.read(settingsProvider).trainerDifficultyPct;
 
   final dist = (meta?['distanceKm'] as num?)?.toDouble() ?? 0;
@@ -332,7 +568,7 @@ Future<void> _showRouteSheet(
             ),
             const SizedBox(height: 14),
             Text(
-              _libDisplayName(item),
+              item.displayName,
               style: Theme.of(ctx).textTheme.titleLarge,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
@@ -369,7 +605,8 @@ Future<void> _showRouteSheet(
                 TextButton(
                   onPressed: () {
                     Navigator.pop(ctx);
-                    ref.read(navigationIndexProvider.notifier).state = 3;
+                    ref.read(navigationIndexProvider.notifier).state =
+                        HomeTab.settings;
                   },
                   child: const Text('Change in Settings'),
                 ),
@@ -414,16 +651,20 @@ String _fmtDur(int s) {
 
 class _RichCard extends StatelessWidget {
   final LibraryItem item;
+
+  /// The rider's FTP — absolute-watt workouts are drawn and scored against
+  /// it (§6).
+  final int ftp;
   final VoidCallback? onStart;
 
-  const _RichCard({required this.item, this.onStart});
+  const _RichCard({required this.item, required this.ftp, this.onStart});
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isRoute = item.type == LibraryItemType.route;
-    final meta = _libMeta(item);
-    final preview = _decodePreview();
+    final meta = item.metadata;
+    final preview = decodePreviewPoints(item);
 
     return GestureDetector(
       onTap: item.isDownloaded ? onStart : null,
@@ -443,8 +684,9 @@ class _RichCard extends StatelessWidget {
               child: preview != null && preview.isNotEmpty
                   ? CustomPaint(
                       painter: isRoute
-                          ? _MiniRoutePainter(points: preview)
-                          : _MiniBarPainter(bars: preview),
+                          ? MiniRoutePainter(points: preview)
+                          : _MiniBarPainter(
+                              bars: _previewIntervals(item), ftp: ftp),
                     )
                   : item.hasCachedPreview
                       ? const SizedBox.shrink()
@@ -490,7 +732,7 @@ class _RichCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _libDisplayName(item),
+                          item.displayName,
                           style: theme.textTheme.titleLarge
                               ?.copyWith(fontSize: 14),
                           maxLines: 1,
@@ -512,15 +754,6 @@ class _RichCard extends StatelessWidget {
     );
   }
 
-  List<dynamic>? _decodePreview() {
-    if (item.previewPoints == null) return null;
-    try {
-      return jsonDecode(item.previewPoints!) as List<dynamic>;
-    } catch (_) {
-      return null;
-    }
-  }
-
   Widget _buildChips(Map<String, dynamic>? meta, bool isRoute) {
     final chips = <Widget>[];
 
@@ -535,11 +768,15 @@ class _RichCard extends StatelessWidget {
       } else {
         final dur = (meta['totalDurationSeconds'] as num?)?.toInt() ?? 0;
         if (dur > 0) chips.add(_InfoChip(text: _fmtDur(dur)));
-        final intensity = (meta['intensityFactor'] as num?)?.toDouble();
+        // Absolute-watt workouts say so, and their IF/TSS are computed
+        // against the rider's current FTP.
+        final numbers = _workoutNumbers(item, ftp);
+        if (numbers.absolute) chips.add(const _InfoChip(text: 'watts'));
+        final intensity = numbers.intensityFactor;
         if (intensity != null) {
           chips.add(_InfoChip(text: 'IF ${intensity.toStringAsFixed(2)}'));
         }
-        final tss = (meta['tssEstimate'] as num?)?.toDouble();
+        final tss = numbers.tss;
         if (tss != null) chips.add(_InfoChip(text: 'TSS ${tss.round()}'));
       }
     }
@@ -650,48 +887,67 @@ class _InfoChip extends StatelessWidget {
   }
 }
 
-// ── Route choice tile (workout sheet) ──
+// ── Chosen-route row (workout sheet) ──
 
-class _RouteChoiceTile extends StatelessWidget {
-  final String label;
-  final bool selected;
+class _RouteAttachmentRow extends StatelessWidget {
+  /// The attached route, or null for "No route".
+  final LibraryItem? route;
   final VoidCallback onTap;
 
-  const _RouteChoiceTile({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
+  const _RouteAttachmentRow({required this.route, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
+    final item = route;
+
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.04),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.white12),
+        ),
         child: Row(
           children: [
-            Icon(
-              selected
-                  ? Icons.radio_button_checked
-                  : Icons.radio_button_unchecked,
-              size: 18,
-              color: selected ? const Color(0xFF22D3EE) : Colors.white30,
-            ),
-            const SizedBox(width: 10),
+            item == null
+                ? const SizedBox(
+                    width: 56,
+                    height: 40,
+                    child: Icon(Icons.block, size: 18, color: Colors.white24),
+                  )
+                : RouteThumbnail(item: item),
+            const SizedBox(width: 12),
             Expanded(
-              child: Text(
-                label,
-                style: GoogleFonts.inter(
-                  fontSize: 14,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color: selected ? Colors.white : Colors.white70,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item?.displayName ?? 'No route',
+                    style: GoogleFonts.inter(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: item == null ? Colors.white70 : Colors.white,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    item == null
+                        ? 'Tap to pick a route'
+                        : routeSummaryLine(item) ?? 'Tap to change',
+                    style: GoogleFonts.inter(
+                        fontSize: 11, color: Colors.white38),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
               ),
             ),
+            const Icon(Icons.chevron_right, size: 20, color: Colors.white38),
           ],
         ),
       ),
@@ -702,9 +958,14 @@ class _RouteChoiceTile extends StatelessWidget {
 // ── Mini bar chart painter (zone-colored, from cached preview_points) ──
 
 class _MiniBarPainter extends CustomPainter {
-  /// Cached preview bars: `[{d, p, t}]` — duration, avg %FTP, type.
-  final List<dynamic> bars;
-  _MiniBarPainter({required this.bars});
+  /// Interval blocks rebuilt from the cached preview points.
+  final List<BikeInterval> bars;
+
+  /// Absolute-watt blocks are drawn at the % of this FTP they represent, so
+  /// zone colours still mean something.
+  final int ftp;
+
+  _MiniBarPainter({required this.bars, required this.ftp});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -713,9 +974,8 @@ class _MiniBarPainter extends CustomPainter {
     int totalDur = 0;
     double maxP = 0;
     for (final b in bars) {
-      final d = ((b as Map)['d'] as num?)?.toInt() ?? 0;
-      final p = (b['p'] as num?)?.toDouble() ?? 0;
-      totalDur += d;
+      totalDur += b.durationSeconds;
+      final p = b.avgPct(ftp: ftp);
       if (p > maxP) maxP = p;
     }
     if (totalDur == 0) return;
@@ -729,8 +989,8 @@ class _MiniBarPainter extends CustomPainter {
 
     double x = hPad;
     for (final b in bars) {
-      final d = ((b as Map)['d'] as num?)?.toInt() ?? 0;
-      final p = (b['p'] as num?)?.toDouble() ?? 0;
+      final d = b.durationSeconds;
+      final p = b.avgPct(ftp: ftp);
       final color = PowerZones.colorForPct(p);
 
       final w = (d / totalDur) * drawW - gap;
@@ -751,83 +1011,7 @@ class _MiniBarPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _MiniBarPainter old) => false;
-}
-
-// ── Mini route map painter (from cached preview_points) ──
-
-class _MiniRoutePainter extends CustomPainter {
-  /// Cached preview points: `[[lat, lon]]`, downsampled to ≤80.
-  final List<dynamic> points;
-  _MiniRoutePainter({required this.points});
-
-  static const _cyan = Color(0xFF22D3EE);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (points.length < 2) return;
-
-    const pad = 10.0;
-    final drawW = size.width - pad * 2;
-    final drawH = size.height - pad * 2;
-
-    double minLat = (points.first as List)[0].toDouble();
-    double maxLat = minLat;
-    double minLon = (points.first as List)[1].toDouble();
-    double maxLon = minLon;
-
-    for (final p in points) {
-      final lat = (p as List)[0].toDouble();
-      final lon = p[1].toDouble();
-      if (lat < minLat) minLat = lat;
-      if (lat > maxLat) maxLat = lat;
-      if (lon < minLon) minLon = lon;
-      if (lon > maxLon) maxLon = lon;
-    }
-
-    final latRange = (maxLat - minLat).clamp(1e-6, double.infinity);
-    final lonRange = (maxLon - minLon).clamp(1e-6, double.infinity);
-    final scale = min(drawW / lonRange, drawH / latRange);
-    final offsetX = pad + (drawW - lonRange * scale) / 2;
-    final offsetY = pad + (drawH - latRange * scale) / 2;
-
-    final path = Path();
-    for (var i = 0; i < points.length; i++) {
-      final lat = (points[i] as List)[0].toDouble();
-      final lon = (points[i] as List)[1].toDouble();
-      final x = offsetX + (lon - minLon) * scale;
-      final y = offsetY + (maxLat - lat) * scale;
-      if (i == 0) {
-        path.moveTo(x, y);
-      } else {
-        path.lineTo(x, y);
-      }
-    }
-
-    canvas.drawPath(
-      path,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round
-        ..color = _cyan.withValues(alpha: 0.2)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
-    );
-
-    canvas.drawPath(
-      path,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round
-        ..color = _cyan.withValues(alpha: 0.6),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _MiniRoutePainter old) => false;
+  bool shouldRepaint(covariant _MiniBarPainter old) => old.ftp != ftp;
 }
 
 // ── Empty/Error views ──

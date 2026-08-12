@@ -14,7 +14,11 @@ import '../theme/zones.dart';
 class RideVisualizer extends StatelessWidget {
   final ActiveRideState state;
 
-  const RideVisualizer({super.key, required this.state});
+  /// The rider's FTP: absolute-watt blocks (§6) are drawn at the % of it
+  /// they represent, so the profile keeps its zone colours.
+  final int ftp;
+
+  const RideVisualizer({super.key, required this.state, required this.ftp});
 
   @override
   Widget build(BuildContext context) {
@@ -37,6 +41,7 @@ class RideVisualizer extends StatelessWidget {
           painter: IntervalProfilePainter(
             intervals: state.rideFile?.intervals ?? const [],
             progress: state.progress,
+            ftp: ftp,
           ),
         );
       case RideMode.sim:
@@ -54,6 +59,7 @@ class RideVisualizer extends StatelessWidget {
                 painter: RouteMapPainter(
                   points: points,
                   progress: state.progress,
+                  ghostProgress: state.ghostProgress,
                 ),
               ),
             ),
@@ -85,7 +91,15 @@ class IntervalProfilePainter extends CustomPainter {
   final List<BikeInterval> intervals;
   final double progress;
 
-  IntervalProfilePainter({required this.intervals, required this.progress});
+  /// Absolute-watt blocks have no %FTP of their own; they are drawn at the
+  /// % of this FTP they work out to.
+  final int ftp;
+
+  IntervalProfilePainter({
+    required this.intervals,
+    required this.progress,
+    required this.ftp,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -102,14 +116,15 @@ class IntervalProfilePainter extends CustomPainter {
 
     // Normalize heights against the workout's max %FTP (floor 100 so a
     // recovery-only file doesn't fill the whole panel).
-    final maxPct = max(intervals.map((i) => i.maxPct).reduce(max), 100.0);
+    final maxPct =
+        max(intervals.map((i) => i.maxPct(ftp: ftp)).reduce(max), 100.0);
 
     double x = hPad;
     for (final iv in intervals) {
       final w = iv.durationSeconds / totalDuration * drawW;
-      final hStart = (iv.startFtpPct / maxPct).clamp(0.0, 1.0) * drawH;
-      final hEnd = (iv.endFtpPct / maxPct).clamp(0.0, 1.0) * drawH;
-      final color = PowerZones.colorForPct(iv.avgPct);
+      final hStart = (iv.pctAt(0, ftp: ftp) / maxPct).clamp(0.0, 1.0) * drawH;
+      final hEnd = (iv.pctAt(1, ftp: ftp) / maxPct).clamp(0.0, 1.0) * drawH;
+      final color = PowerZones.colorForPct(iv.avgPct(ftp: ftp));
 
       // Trapezoid: ramps rise/fall linearly across the block.
       final path = Path()
@@ -151,7 +166,9 @@ class IntervalProfilePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant IntervalProfilePainter old) =>
-      old.progress != progress || old.intervals != intervals;
+      old.progress != progress ||
+      old.intervals != intervals ||
+      old.ftp != ftp;
 }
 
 // ── Free Ride: top-down route map (north-up, aspect-corrected) ──
@@ -160,7 +177,15 @@ class RouteMapPainter extends CustomPainter {
   final List<GpxPoint> points;
   final double progress;
 
-  RouteMapPainter({required this.points, required this.progress});
+  /// 0.0–1.0 position of the ghost — the best-ever ride on this route —
+  /// drawn as a dimmer second dot. Null when there is no PR to race (§9).
+  final double? ghostProgress;
+
+  RouteMapPainter({
+    required this.points,
+    required this.progress,
+    this.ghostProgress,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -255,6 +280,22 @@ class RouteMapPainter extends CustomPainter {
         ..color = Colors.red,
     );
 
+    // Ghost dot — your best-ever ride at this same moment. Drawn under the
+    // red "you" dot, dimmer and white so the two are never confused.
+    final ghost = ghostProgress;
+    if (ghost != null) {
+      final ghostPos = _positionAt(ghost.clamp(0.0, 1.0) * totalDist, toCanvas);
+      canvas.drawCircle(
+        ghostPos,
+        9,
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.22)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+      );
+      canvas.drawCircle(
+          ghostPos, 4, Paint()..color = Colors.white.withValues(alpha: 0.55));
+    }
+
     canvas.drawCircle(dotPos, 5, Paint()..color = Colors.red);
     canvas.drawCircle(
       dotPos,
@@ -265,9 +306,24 @@ class RouteMapPainter extends CustomPainter {
     );
   }
 
+  /// Canvas position of a point [distM] metres along the route.
+  Offset _positionAt(double distM, Offset Function(GpxPoint) toCanvas) {
+    if (distM <= 0) return toCanvas(points.first);
+    for (var i = 1; i < points.length; i++) {
+      if (points[i].cumulativeDistanceM >= distM) {
+        final prev = points[i - 1];
+        final segLen = points[i].cumulativeDistanceM - prev.cumulativeDistanceM;
+        if (segLen <= 0) return toCanvas(prev);
+        final t = ((distM - prev.cumulativeDistanceM) / segLen).clamp(0.0, 1.0);
+        return Offset.lerp(toCanvas(prev), toCanvas(points[i]), t)!;
+      }
+    }
+    return toCanvas(points.last);
+  }
+
   @override
   bool shouldRepaint(covariant RouteMapPainter old) =>
-      old.progress != progress;
+      old.progress != progress || old.ghostProgress != ghostProgress;
 }
 
 // ── Free Ride: smoothed-elevation area chart with red playhead ──

@@ -81,6 +81,84 @@ void main() {
     });
   });
 
+  group('Absolute watt targets (§6)', () {
+    test('start_power_w / end_power_w win over %FTP', () {
+      const json = '''
+      {
+        "metadata": { "name": "FTP Ramp Test", "has_absolute_targets": true },
+        "intervals": [
+          { "type": "warmup", "duration_seconds": 300,
+            "start_power_w": 80, "end_power_w": 120 },
+          { "type": "active", "duration_seconds": 60, "start_power_w": 120 }
+        ]
+      }
+      ''';
+      final file = WorkoutParser.parseContent('ramp.json', json);
+      expect(file.hasAbsoluteTargets, isTrue);
+
+      final warmup = file.intervals![0];
+      expect(warmup.isAbsolute, isTrue);
+      expect(warmup.startPowerW, 80);
+      expect(warmup.endPowerW, 120);
+      expect(warmup.targetWattsAt(0.5, 200), 100);
+
+      final step = file.intervals![1];
+      expect(step.endPowerW, 120); // flat when end_power_w is omitted
+      expect(step.targetWattsAt(1, 999), 120);
+    });
+
+    test('aliases: power_w and watts', () {
+      const json = '''
+      {
+        "blocks": [
+          { "time": 60, "power_w": 240 },
+          { "time": 60, "watts": 300 }
+        ]
+      }
+      ''';
+      final file = WorkoutParser.parseContent('aliases.json', json);
+      expect(file.intervals![0].targetWattsAt(0, 200), 240);
+      expect(file.intervals![1].targetWattsAt(0, 200), 300);
+    });
+
+    test('%FTP blocks are untouched, and the two shapes can mix', () {
+      const json = '''
+      {
+        "intervals": [
+          { "duration_seconds": 600, "start_ftp_pct": 40, "end_ftp_pct": 65 },
+          { "duration_seconds": 60, "start_power_w": 250 }
+        ]
+      }
+      ''';
+      final file = WorkoutParser.parseContent('mixed.json', json);
+      expect(file.hasAbsoluteTargets, isTrue);
+      expect(file.intervals![0].isAbsolute, isFalse);
+      expect(file.intervals![0].targetWattsAt(1, 200), 130);
+      expect(file.intervals![1].isAbsolute, isTrue);
+      expect(file.intervals![1].targetWattsAt(1, 200), 250);
+    });
+
+    test('end_power_w alone is ignored — %FTP still drives the block', () {
+      const json = '''
+      {
+        "intervals": [
+          { "duration_seconds": 60, "start_ftp_pct": 50, "end_power_w": 400 }
+        ]
+      }
+      ''';
+      final file = WorkoutParser.parseContent('half.json', json);
+      expect(file.intervals!.single.isAbsolute, isFalse);
+      expect(file.intervals!.single.targetWattsAt(1, 200), 100);
+    });
+
+    test('a %FTP-only workout reports no absolute targets', () {
+      const json =
+          '{"intervals": [{"duration_seconds": 60, "start_ftp_pct": 90}]}';
+      final file = WorkoutParser.parseContent('pct.json', json);
+      expect(file.hasAbsoluteTargets, isFalse);
+    });
+  });
+
   group('GPX route parsing', () {
     const gpx = '''
 <?xml version="1.0" encoding="UTF-8"?>
