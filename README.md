@@ -15,6 +15,8 @@ Get the latest build from the [Releases page](https://github.com/ganeshapp/FTP4-
 
 ## Ride Modes
 
+All three modes need your **smart trainer paired before you can start** — it is where speed, power and cadence come from, so a ride without it would record nothing but zeros. Until it connects, the top of the Library asks you to pair it and every start button is greyed out (tap one anyway and it tells you why, with a Pair button). You can still browse everything meanwhile — tapping a workout or a route opens its details as usual, only starting is held back. A heart-rate sensor is always optional and never blocks a ride. Once a ride is running it keeps going regardless: a trainer that drops out is reconnected underneath you, never ends the ride.
+
 ### Workout (ERG mode)
 Pick a structured workout — the app computes watt targets and drives the trainer's resistance via FTMS `Set Target Power`. Ramps interpolate second-by-second. Optionally attach a GPX route so the saved ride carries a virtual map.
 
@@ -47,6 +49,8 @@ No file, no control — just record power, cadence, heart rate, and time. It liv
 
 Three tabs: **Library / Stats / Settings**, and the Library is home. A single row of chips across the top of it shows your trainer, your heart rate (with a live BPM) and your FTP + W/kg — tap the first two to pair, the last to change your profile.
 
+With no trainer connected that row is replaced by one amber line — *Connect your smart trainer to start a ride* — and a **Pair** button, because there is nothing else worth tapping until it is on. The chips come straight back once it connects.
+
 ## Workout & Route Library
 
 - Workouts and routes sync from the public [FTP4 content repo](https://github.com/ganeshapp/FTP4) (SHA-diff cached, instant open)
@@ -58,6 +62,7 @@ Three tabs: **Library / Stats / Settings**, and the Library is home. A single ro
 ## Smart Trainer Control
 
 - FTMS (Fitness Machine Service) over BLE: Indoor Bike Data + Control Point
+- The trainer has to be connected before a ride can start — mid-handshake doesn't count either; a ride already under way is never interrupted by a dropout
 - ERG: `Set Target Power` (0x05) with integer-watt dedupe — commands are sent only when the target changes, never as a keep-alive loop
 - SIM: `Set Indoor Bike Simulation Parameters` (0x11) with 0.01% grade resolution, clamped −10%…+20%
 - Control Point responses are parsed; "control not permitted" triggers a re-request
@@ -68,6 +73,8 @@ Three tabs: **Library / Stats / Settings**, and the Library is home. A single ro
 ## Heart Rate
 
 Connect any BLE heart-rate strap or a watch that broadcasts HR (Service 0x180D). HR values are zone-colored using your max HR. If your trainer reports HR, it's used as a fallback.
+
+A heart-rate sensor is **entirely optional** — it never gates a ride, and the app never nags you about it.
 
 - The Pair Devices screen and the Library chip show your **live beats per minute** the moment the sensor starts sending, so you can check it before you clip in
 - FTP4 starts listening to the sensor the instant it connects and never stops until you disconnect it — not when you leave the screen, not when a ride starts or ends. Watches like the Garmin Forerunner hang up if nothing is listening, which is why they used to go blank halfway through a workout

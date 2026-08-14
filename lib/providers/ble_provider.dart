@@ -239,3 +239,28 @@ final connectedDevicesProvider =
     NotifierProvider<ConnectedDevicesNotifier, ConnectedDevicesState>(
   ConnectedDevicesNotifier.new,
 );
+
+// ── Session gate ──
+
+/// The smart trainer must be connected before a session can start: without it
+/// there is no speed/power to record and nothing to control.
+///
+/// Connecting or reconnecting is deliberately not enough — starting
+/// mid-handshake gives the same empty session. The heart-rate sensor is never
+/// considered: it is optional and must never block a ride.
+final canStartSessionProvider = Provider<bool>((ref) {
+  final devices = ref.watch(connectedDevicesProvider);
+  if (devices.isConnectingTrainer || devices.isReconnectingTrainer) {
+    return false;
+  }
+  return devices.isTrainerConnected;
+});
+
+/// The one sentence the app uses wherever a start is refused — the disabled
+/// start affordances and the engine's own guard all say this.
+const trainerRequiredMessage =
+    'Connect your smart trainer first — there is nothing to record without '
+    'it.';
+
+/// The Library device strip's call to action while nothing is paired.
+const connectTrainerCallToAction = 'Connect your smart trainer to start a ride';

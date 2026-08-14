@@ -8,6 +8,7 @@ import '../models/ride_file.dart';
 import '../models/ride_point.dart';
 import '../services/ble_service.dart';
 import '../services/ftms_bike_service.dart';
+import 'ble_provider.dart';
 import 'settings_provider.dart';
 
 // ── State ──
@@ -501,26 +502,44 @@ class ActiveRideNotifier extends Notifier<ActiveRideState?> {
   /// the virtual map only. [ghost] is the PR trace of the route being ridden
   /// (§9) — it is armed for SIM rides only, never for a workout or for a
   /// route merely attached to one for its map.
-  Future<void> startRide({
+  ///
+  /// Returns true when the ride actually started. A session with no trainer
+  /// connected records nothing but zeros, so the engine refuses it outright —
+  /// before the wakelock, auto-reconnect, BLE subscriptions or state are
+  /// touched — and refuses it again if the trainer data subscription will not
+  /// come up. The UI keeps the first check from ever firing; this is the
+  /// backstop that stops any call site quietly creating a zero-filled ride.
+  Future<bool> startRide({
     required RideMode mode,
     RideFile? rideFile,
     RideFile? routeFile,
     GhostTrace? ghost,
   }) async {
+    if (!ref.read(canStartSessionProvider)) return false;
+
+    // The trainer subscription *is* the ride: without it every tick records a
+    // zero. A trainer switched off keeps its GATT link until the supervision
+    // timeout, so the gate above can still be true while the radio is dead —
+    // and the subscribe is where that shows up. Refuse rather than open a
+    // session of zeros. Nothing has been touched yet, so nothing to undo.
+    try {
+      await FtmsBikeService.instance.startTrainerListening();
+    } catch (_) {
+      return false;
+    }
+
     _resetEngineState();
     WakelockPlus.enable();
     BleService.instance.enableAutoReconnect();
     BleService.instance.onReconnected = _handleReconnected;
 
-    try {
-      await FtmsBikeService.instance.startTrainerListening();
-      // The HR subscription is opened at connect time and deliberately left
-      // alone by ride start/stop; only top it up if it never came up.
-      if (!FtmsBikeService.instance.isHrListening) {
+    // The HR subscription is opened at connect time and deliberately left
+    // alone by ride start/stop; only top it up if it never came up. HR is
+    // optional, so a strap that will not subscribe never stops a ride.
+    if (!FtmsBikeService.instance.isHrListening) {
+      try {
         await FtmsBikeService.instance.startHrListening();
-      }
-    } catch (_) {
-      // BLE may not be connected yet; continue (metrics will read 0)
+      } catch (_) {}
     }
 
     state = ActiveRideState(
@@ -530,6 +549,7 @@ class ActiveRideNotifier extends Notifier<ActiveRideState?> {
       ghost: mode == RideMode.sim ? ghost : null,
     );
     _startTimer();
+    return true;
   }
 
   void _startTimer() {

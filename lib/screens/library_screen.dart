@@ -93,6 +93,10 @@ class _LibraryTab extends ConsumerWidget {
         // Absolute-watt workouts are scored against the rider's current FTP.
         final ftp = ref.watch(settingsProvider).ftpW;
 
+        // No trainer, nothing to record: the play icons go visibly dead. The
+        // refusal itself is said by the sheet the card opens.
+        final canStart = ref.watch(canStartSessionProvider);
+
         return RefreshIndicator(
           onRefresh: () => ref.read(itemsProvider.notifier).refreshFromCloud(),
           child: ListView.separated(
@@ -105,10 +109,19 @@ class _LibraryTab extends ConsumerWidget {
               return _RichCard(
                 item: item,
                 ftp: ftp,
+                canStart: canStart,
+                // Browsing is never gated, only starting is: the sheet still
+                // opens with no trainer so its description, chips and route
+                // attachment stay readable. The start button inside it is
+                // what goes disabled and explains itself.
                 onStart: item.isDownloaded
-                    ? () => item.type == LibraryItemType.workout
-                        ? _showWorkoutSheet(context, ref, item)
-                        : _showRouteSheet(context, ref, item)
+                    ? () {
+                        if (item.type == LibraryItemType.workout) {
+                          _showWorkoutSheet(context, ref, item);
+                        } else {
+                          _showRouteSheet(context, ref, item);
+                        }
+                      }
                     : null,
               );
             },
@@ -130,20 +143,31 @@ class _DeviceStatusStrip extends ConsumerWidget {
     final settings = ref.watch(settingsProvider);
     final bpm = ref.watch(liveHeartRateProvider).valueOrNull;
 
-    String trainerLabel;
-    Color trainerColor;
-    if (devices.isTrainerConnected) {
-      final name = devices.trainer?.platformName ?? '';
-      trainerLabel = name.isNotEmpty ? name : 'Connected';
-      trainerColor = Colors.green;
-    } else if (devices.isConnectingTrainer || devices.isReconnectingTrainer) {
-      trainerLabel =
-          devices.isReconnectingTrainer ? 'Reconnecting...' : 'Connecting...';
-      trainerColor = Colors.amber;
-    } else {
-      trainerLabel = 'Tap to pair';
-      trainerColor = Colors.white38;
+    void openPairing() {
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const DevicePairingScreen()),
+      );
     }
+
+    // Without the trainer there is no ride to be had, so the strip stops
+    // being a passive status row and becomes the call to action. It reads the
+    // same gate as every start affordance, so a strip showing green can never
+    // sit above a screen full of greyed play buttons: a device still shaking
+    // hands is shown as such, and is not startable either.
+    if (!ref.watch(canStartSessionProvider)) {
+      return _PairTrainerBanner(
+        message: devices.isReconnectingTrainer
+            ? 'Reconnecting...'
+            : devices.isConnectingTrainer
+                ? 'Connecting...'
+                : connectTrainerCallToAction,
+        onPair: openPairing,
+      );
+    }
+
+    final trainerName = devices.trainer?.platformName ?? '';
+    final trainerLabel = trainerName.isNotEmpty ? trainerName : 'Connected';
+    const trainerColor = Colors.green;
 
     String hrLabel;
     Color hrColor;
@@ -162,12 +186,6 @@ class _DeviceStatusStrip extends ConsumerWidget {
     final ftpLabel = wPerKg != null
         ? '${settings.ftpW} W · ${wPerKg.toStringAsFixed(2)} W/kg'
         : '${settings.ftpW} W';
-
-    void openPairing() {
-      Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => const DevicePairingScreen()),
-      );
-    }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
@@ -254,6 +272,66 @@ class _StatusChip extends StatelessWidget {
   }
 }
 
+/// The strip in its attention state: amber, not red — nothing is broken, the
+/// trainer simply is not paired yet, and Pair is one tap away.
+class _PairTrainerBanner extends StatelessWidget {
+  final String message;
+  final VoidCallback onPair;
+
+  const _PairTrainerBanner({required this.message, required this.onPair});
+
+  @override
+  Widget build(BuildContext context) {
+    const color = Colors.amber;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: color.withValues(alpha: 0.25)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.pedal_bike, size: 14, color: color),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                message,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: color,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            FilledButton(
+              onPressed: onPair,
+              style: FilledButton.styleFrom(
+                backgroundColor: color,
+                foregroundColor: Colors.black,
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8)),
+                textStyle: GoogleFonts.inter(
+                    fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+              child: const Text('Pair'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 // ── Just Ride (secondary action) ──
 
 class _JustRideButton extends ConsumerStatefulWidget {
@@ -270,19 +348,29 @@ class _JustRideButtonState extends ConsumerState<_JustRideButton> {
 
   @override
   Widget build(BuildContext context) {
-    return FloatingActionButton.extended(
-      onPressed: _starting ? null : _startJustRide,
-      backgroundColor: const Color(0xFF2C2C2C),
-      foregroundColor: Colors.white70,
-      elevation: 2,
-      icon: const Icon(Icons.pedal_bike, size: 20),
-      label: Text(
-        'Just Ride',
-        style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600),
-      ),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: Colors.white24),
+    // Just Ride records the trainer's power and nothing else, so with no
+    // trainer it has no job at all: greyed out, and the tap that lands on it
+    // anyway says why.
+    final canStart = ref.watch(canStartSessionProvider);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: canStart ? null : () => _showTrainerRequired(context),
+      child: FloatingActionButton.extended(
+        onPressed: (_starting || !canStart) ? null : _startJustRide,
+        backgroundColor: const Color(0xFF2C2C2C),
+        foregroundColor: canStart ? Colors.white70 : Colors.white24,
+        elevation: 2,
+        disabledElevation: 0,
+        icon: const Icon(Icons.pedal_bike, size: 20),
+        label: Text(
+          'Just Ride',
+          style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600),
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: canStart ? Colors.white24 : Colors.white12),
+        ),
       ),
     );
   }
@@ -291,14 +379,17 @@ class _JustRideButtonState extends ConsumerState<_JustRideButton> {
     if (_starting) return;
     setState(() => _starting = true);
     try {
-      await ref
+      final started = await ref
           .read(activeRideProvider.notifier)
           .startRide(mode: RideMode.free);
-      if (mounted) {
-        await Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const LiveRideScreen()),
-        );
+      if (!mounted) return;
+      if (!started) {
+        _showTrainerRequired(context);
+        return;
       }
+      await Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const LiveRideScreen()),
+      );
     } finally {
       if (mounted) setState(() => _starting = false);
     }
@@ -306,6 +397,28 @@ class _JustRideButtonState extends ConsumerState<_JustRideButton> {
 }
 
 // ── Launch flows ──
+
+/// A greyed-out button that does nothing is worse than no button: every
+/// refused start says the same sentence and offers Pair as one tap.
+void _showTrainerRequired(BuildContext context) {
+  // Held now: the card that was tapped can be scrolled out of the list before
+  // the rider reaches for Pair, and a deactivated element cannot look its
+  // Navigator up any more.
+  final navigator = Navigator.of(context);
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: const Text(trainerRequiredMessage),
+        action: SnackBarAction(
+          label: 'Pair',
+          onPressed: () => navigator.push(
+            MaterialPageRoute(builder: (_) => const DevicePairingScreen()),
+          ),
+        ),
+      ),
+    );
+}
 
 /// The cached interval blocks behind a workout's preview, used for the mini
 /// bar chart and — for absolute-watt workouts — for IF/TSS at the rider's
@@ -367,17 +480,21 @@ Future<void> _launchRide(
     // Arm the ghost (§9) for the route being ridden, and only when it has a
     // PR trace. A missing or unreadable trace simply means no ghost.
     final ghost = mode == RideMode.sim ? GhostTrace.decode(item.prTrace) : null;
-    await ref.read(activeRideProvider.notifier).startRide(
+    final started = await ref.read(activeRideProvider.notifier).startRide(
           mode: mode,
           rideFile: file,
           routeFile: routeFile,
           ghost: ghost,
         );
-    if (context.mounted) {
-      Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => const LiveRideScreen()),
-      );
+    if (!context.mounted) return;
+    if (!started) {
+      // The engine refused: the trainer went away between tap and start.
+      _showTrainerRequired(context);
+      return;
     }
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const LiveRideScreen()),
+    );
   } catch (e) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -506,24 +623,19 @@ Future<void> _showWorkoutSheet(
                   },
                 ),
               const SizedBox(height: 18),
-              SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: FilledButton.icon(
-                  onPressed: () {
-                    Navigator.pop(ctx);
-                    _launchRide(context, ref, item,
-                        mode: RideMode.erg, routeItem: selectedRoute);
-                  },
-                  icon: const Icon(Icons.play_arrow, size: 24),
-                  label: const Text('Start Workout'),
-                  style: FilledButton.styleFrom(
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14)),
-                    textStyle: GoogleFonts.inter(
-                        fontSize: 16, fontWeight: FontWeight.w700),
-                  ),
-                ),
+              _SheetStartButton(
+                label: 'Start Workout',
+                onStart: () {
+                  Navigator.pop(ctx);
+                  _launchRide(context, ref, item,
+                      mode: RideMode.erg, routeItem: selectedRoute);
+                },
+                onBlocked: () {
+                  // The snackbar lives on the screen behind the sheet, so
+                  // the sheet has to get out of its way first.
+                  Navigator.pop(ctx);
+                  _showTrainerRequired(context);
+                },
               ),
             ],
           ),
@@ -613,29 +725,61 @@ Future<void> _showRouteSheet(
               ],
             ),
             const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              height: 52,
-              child: FilledButton.icon(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  _launchRide(context, ref, item, mode: RideMode.sim);
-                },
-                icon: const Icon(Icons.play_arrow, size: 24),
-                label: const Text('Start Free Ride'),
-                style: FilledButton.styleFrom(
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                  textStyle: GoogleFonts.inter(
-                      fontSize: 16, fontWeight: FontWeight.w700),
-                ),
-              ),
+            _SheetStartButton(
+              label: 'Start Free Ride',
+              onStart: () {
+                Navigator.pop(ctx);
+                _launchRide(context, ref, item, mode: RideMode.sim);
+              },
+              onBlocked: () {
+                Navigator.pop(ctx);
+                _showTrainerRequired(context);
+              },
             ),
           ],
         ),
       ),
     ),
   );
+}
+
+/// Both sheets' start button. It goes properly disabled while no trainer is
+/// paired, and the tap that lands on it anyway is caught and explained.
+class _SheetStartButton extends ConsumerWidget {
+  final String label;
+  final VoidCallback onStart;
+  final VoidCallback onBlocked;
+
+  const _SheetStartButton({
+    required this.label,
+    required this.onStart,
+    required this.onBlocked,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final canStart = ref.watch(canStartSessionProvider);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: canStart ? null : onBlocked,
+      child: SizedBox(
+        width: double.infinity,
+        height: 52,
+        child: FilledButton.icon(
+          onPressed: canStart ? onStart : null,
+          icon: const Icon(Icons.play_arrow, size: 24),
+          label: Text(label),
+          style: FilledButton.styleFrom(
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14)),
+            textStyle:
+                GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 String _fmtDur(int s) {
@@ -655,9 +799,18 @@ class _RichCard extends StatelessWidget {
   /// The rider's FTP — absolute-watt workouts are drawn and scored against
   /// it (§6).
   final int ftp;
+
+  /// Whether a session can start at all right now (trainer connected). False
+  /// greys the play button out; the tap still explains itself.
+  final bool canStart;
   final VoidCallback? onStart;
 
-  const _RichCard({required this.item, required this.ftp, this.onStart});
+  const _RichCard({
+    required this.item,
+    required this.ftp,
+    required this.canStart,
+    this.onStart,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -845,10 +998,14 @@ class _RichCard extends StatelessWidget {
           const SizedBox(width: 6),
         ],
 
-        // Play icon
+        // Play icon — dimmed, never hidden, while there is no trainer to
+        // record with.
         if (item.isDownloaded)
-          Icon(Icons.play_circle_filled,
-              color: theme.colorScheme.primary, size: 28),
+          Icon(
+            Icons.play_circle_filled,
+            color: canStart ? theme.colorScheme.primary : Colors.white24,
+            size: 28,
+          ),
       ],
     );
   }
