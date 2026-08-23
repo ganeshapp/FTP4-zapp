@@ -202,12 +202,51 @@ class _VolumeCard extends StatelessWidget {
 
 // ── History card ──
 
-class _HistoryCard extends ConsumerWidget {
+class _HistoryCard extends ConsumerStatefulWidget {
   final RideSession session;
   const _HistoryCard({required this.session});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_HistoryCard> createState() => _HistoryCardState();
+}
+
+class _HistoryCardState extends ConsumerState<_HistoryCard> {
+  RideSession get session => widget.session;
+
+  /// Which export files this session actually has on disk. Legacy sessions
+  /// saved before FIT export have only a TCX; so does a session whose FIT
+  /// generation failed. Each action is offered only when its file exists.
+  bool _fitAvailable = false;
+  bool _tcxAvailable = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadExportAvailability();
+  }
+
+  @override
+  void didUpdateWidget(covariant _HistoryCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The list rebuilds without keys after a delete/refresh, so this element
+    // may be handed a different session: re-check which files it has.
+    if (oldWidget.session.id != session.id) _loadExportAvailability();
+  }
+
+  Future<void> _loadExportAvailability() async {
+    final id = session.id;
+    if (id == null) return;
+    final hasFit = await TcxFileManager.hasFit(id);
+    final hasTcx = await TcxFileManager.hasTcx(id);
+    if (!mounted || id != session.id) return;
+    setState(() {
+      _fitAvailable = hasFit;
+      _tcxAvailable = hasTcx;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final typeIcon = switch (session.type) {
       'route' => Icons.terrain,
@@ -216,7 +255,7 @@ class _HistoryCard extends ConsumerWidget {
     };
 
     return GestureDetector(
-      onLongPress: () => _showActionsMenu(context, ref),
+      onLongPress: () => _showActionsMenu(context),
       child: Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
@@ -295,30 +334,54 @@ class _HistoryCard extends ConsumerWidget {
               icon: const Icon(Icons.more_vert, size: 18, color: Colors.white30),
               color: const Color(0xFF2C2C2C),
               onSelected: (v) {
-                if (v == 'export') _saveTcx(context);
-                if (v == 'share') _shareTcx(context);
-                if (v == 'delete') _deleteRide(context, ref);
+                if (v == 'save_fit') _saveFit(context);
+                if (v == 'share_fit') _shareFit(context);
+                if (v == 'save_tcx') _saveTcx(context);
+                if (v == 'share_tcx') _shareTcx(context);
+                if (v == 'delete') _deleteRide(context);
               },
               itemBuilder: (_) => [
-                if (TcxFileManager.supportsDownloads)
+                if (_fitAvailable && TcxFileManager.supportsDownloads)
                   const PopupMenuItem(
-                    value: 'export',
+                    value: 'save_fit',
                     child: Row(
                       children: [
                         Icon(Icons.download, size: 18, color: Colors.white70),
                         SizedBox(width: 8),
-                        Text('Save to Downloads'),
+                        Text('Save FIT to Downloads'),
                       ],
                     ),
                   ),
-                if (TcxFileManager.supportsShare)
+                if (_fitAvailable && TcxFileManager.supportsShare)
                   const PopupMenuItem(
-                    value: 'share',
+                    value: 'share_fit',
                     child: Row(
                       children: [
                         Icon(Icons.ios_share, size: 18, color: Colors.white70),
                         SizedBox(width: 8),
-                        Text('Share'),
+                        Text('Share FIT'),
+                      ],
+                    ),
+                  ),
+                if (_tcxAvailable && TcxFileManager.supportsDownloads)
+                  const PopupMenuItem(
+                    value: 'save_tcx',
+                    child: Row(
+                      children: [
+                        Icon(Icons.download, size: 18, color: Colors.white70),
+                        SizedBox(width: 8),
+                        Text('Save TCX to Downloads'),
+                      ],
+                    ),
+                  ),
+                if (_tcxAvailable && TcxFileManager.supportsShare)
+                  const PopupMenuItem(
+                    value: 'share_tcx',
+                    child: Row(
+                      children: [
+                        Icon(Icons.ios_share, size: 18, color: Colors.white70),
+                        SizedBox(width: 8),
+                        Text('Share TCX'),
                       ],
                     ),
                   ),
@@ -340,7 +403,7 @@ class _HistoryCard extends ConsumerWidget {
     );
   }
 
-  void _showActionsMenu(BuildContext context, WidgetRef ref) {
+  void _showActionsMenu(BuildContext context) {
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF2C2C2C),
@@ -360,20 +423,42 @@ class _HistoryCard extends ConsumerWidget {
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
-            if (TcxFileManager.supportsDownloads)
+            if (_fitAvailable && TcxFileManager.supportsDownloads)
               ListTile(
                 leading: const Icon(Icons.download, color: Colors.white70),
-                title: const Text('Save to Downloads'),
+                title: const Text('Save FIT to Downloads'),
+                subtitle: const Text('FIT file in your Downloads folder'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _saveFit(context);
+                },
+              ),
+            if (_fitAvailable && TcxFileManager.supportsShare)
+              ListTile(
+                leading: const Icon(Icons.ios_share, color: Colors.white70),
+                title: const Text('Share FIT'),
+                subtitle: Text(TcxFileManager.supportsDownloads
+                    ? 'Send the FIT to another app'
+                    : 'iOS has no Downloads folder — share to keep the file'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _shareFit(context);
+                },
+              ),
+            if (_tcxAvailable && TcxFileManager.supportsDownloads)
+              ListTile(
+                leading: const Icon(Icons.download, color: Colors.white70),
+                title: const Text('Save TCX to Downloads'),
                 subtitle: const Text('TCX file in your Downloads folder'),
                 onTap: () {
                   Navigator.pop(ctx);
                   _saveTcx(context);
                 },
               ),
-            if (TcxFileManager.supportsShare)
+            if (_tcxAvailable && TcxFileManager.supportsShare)
               ListTile(
                 leading: const Icon(Icons.ios_share, color: Colors.white70),
-                title: const Text('Share'),
+                title: const Text('Share TCX'),
                 subtitle: Text(TcxFileManager.supportsDownloads
                     ? 'Send the TCX to another app'
                     : 'iOS has no Downloads folder — share to keep the file'),
@@ -389,7 +474,7 @@ class _HistoryCard extends ConsumerWidget {
               subtitle: const Text('Remove from history'),
               onTap: () {
                 Navigator.pop(ctx);
-                _deleteRide(context, ref);
+                _deleteRide(context);
               },
             ),
             const SizedBox(height: 8),
@@ -399,7 +484,7 @@ class _HistoryCard extends ConsumerWidget {
     );
   }
 
-  Future<void> _deleteRide(BuildContext context, WidgetRef ref) async {
+  Future<void> _deleteRide(BuildContext context) async {
     if (session.id == null) return;
 
     final confirm = await showDialog<bool>(
@@ -461,7 +546,7 @@ class _HistoryCard extends ConsumerWidget {
   /// before TCX persistence, or a failed write, have none).
   Future<bool> _hasTcx(BuildContext context) async {
     if (session.id == null) return false;
-    final exists = await TcxFileManager.exists(session.id!);
+    final exists = await TcxFileManager.hasTcx(session.id!);
     if (!exists && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -473,11 +558,75 @@ class _HistoryCard extends ConsumerWidget {
     return exists;
   }
 
+  /// True when this session still has its FIT on disk (legacy sessions and
+  /// failed FIT generations have none).
+  Future<bool> _hasFit(BuildContext context) async {
+    if (session.id == null) return false;
+    final exists = await TcxFileManager.hasFit(session.id!);
+    if (!exists && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('FIT file not available for this session.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+    }
+    return exists;
+  }
+
+  Future<void> _saveFit(BuildContext context) async {
+    try {
+      if (!await _hasFit(context)) return;
+      final path =
+          await TcxFileManager.exportFitToDownloads(session.id!, _exportName);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Saved to $path'),
+            backgroundColor: Colors.green.shade700,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Save failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _shareFit(BuildContext context) async {
+    // iPad anchors the share popover to a rectangle.
+    final box = context.findRenderObject() as RenderBox?;
+    final origin = (box != null && box.hasSize)
+        ? box.localToGlobal(Offset.zero) & box.size
+        : null;
+    try {
+      if (!await _hasFit(context)) return;
+      await TcxFileManager.shareFit(session.id!, _exportName,
+          sharePositionOrigin: origin);
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Share failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _saveTcx(BuildContext context) async {
     try {
       if (!await _hasTcx(context)) return;
       final path =
-          await TcxFileManager.exportToDownloads(session.id!, _exportName);
+          await TcxFileManager.exportTcxToDownloads(session.id!, _exportName);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(

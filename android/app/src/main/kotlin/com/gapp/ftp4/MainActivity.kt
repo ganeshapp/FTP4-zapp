@@ -18,7 +18,9 @@ import java.io.File
  * there), the public directory plus a media scan below that.
  *
  * Channel `com.gapp.ftp4/exports`, method `saveToDownloads(fileName,
- * mimeType, content)` → the user-facing path, e.g. `Download/FTP4_Ride.tcx`.
+ * mimeType, bytes)` → the user-facing path, e.g. `Download/FTP4_Ride.fit`.
+ * The payload is a ByteArray so the binary FIT survives intact; the Dart
+ * side UTF-8-encodes the TCX onto the same path.
  */
 class MainActivity : FlutterActivity() {
 
@@ -29,7 +31,7 @@ class MainActivity : FlutterActivity() {
 
     /** Set while an API < 29 save waits for the storage permission dialog. */
     private var pendingResult: MethodChannel.Result? = null
-    private var pendingSave: Triple<String, String, String>? = null
+    private var pendingSave: Triple<String, String, ByteArray>? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -42,9 +44,9 @@ class MainActivity : FlutterActivity() {
 
                 val fileName = call.argument<String>("fileName")
                 val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
-                val content = call.argument<String>("content")
-                if (fileName.isNullOrBlank() || content == null) {
-                    result.error("bad_args", "fileName and content are required.", null)
+                val bytes = call.argument<ByteArray>("bytes")
+                if (fileName.isNullOrBlank() || bytes == null) {
+                    result.error("bad_args", "fileName and bytes are required.", null)
                     return@setMethodCallHandler
                 }
 
@@ -56,7 +58,7 @@ class MainActivity : FlutterActivity() {
                     PackageManager.PERMISSION_GRANTED
                 ) {
                     pendingResult = result
-                    pendingSave = Triple(fileName, mimeType, content)
+                    pendingSave = Triple(fileName, mimeType, bytes)
                     requestPermissions(
                         arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
                         REQUEST_WRITE_STORAGE,
@@ -64,7 +66,7 @@ class MainActivity : FlutterActivity() {
                     return@setMethodCallHandler
                 }
 
-                respondWithSave(result, fileName, mimeType, content)
+                respondWithSave(result, fileName, mimeType, bytes)
             }
     }
 
@@ -97,18 +99,17 @@ class MainActivity : FlutterActivity() {
         result: MethodChannel.Result,
         fileName: String,
         mimeType: String,
-        content: String,
+        bytes: ByteArray,
     ) {
         try {
-            result.success(saveToDownloads(fileName, mimeType, content))
+            result.success(saveToDownloads(fileName, mimeType, bytes))
         } catch (e: Exception) {
             result.error("save_failed", e.message ?: "Could not save to Downloads.", null)
         }
     }
 
-    /** Returns the user-facing path, e.g. `Download/FTP4_Ride.tcx`. */
-    private fun saveToDownloads(fileName: String, mimeType: String, content: String): String {
-        val bytes = content.toByteArray(Charsets.UTF_8)
+    /** Returns the user-facing path, e.g. `Download/FTP4_Ride.fit`. */
+    private fun saveToDownloads(fileName: String, mimeType: String, bytes: ByteArray): String {
         val folder = Environment.DIRECTORY_DOWNLOADS
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

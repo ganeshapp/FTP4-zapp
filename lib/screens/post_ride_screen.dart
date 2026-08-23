@@ -9,6 +9,7 @@ import '../providers/ride_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/stats_provider.dart';
 import '../services/database_service.dart';
+import '../services/fit_generator.dart';
 import '../services/tcx_file_manager.dart';
 import '../services/tcx_generator.dart';
 import '../widgets/metric_info.dart';
@@ -21,7 +22,8 @@ class PostRideScreen extends ConsumerStatefulWidget {
 }
 
 class _PostRideScreenState extends ConsumerState<PostRideScreen> {
-  bool _exported = false;
+  bool _fitExported = false;
+  bool _tcxExported = false;
   int? _savedSessionId;
   bool _ftpOffered = false;
 
@@ -170,7 +172,8 @@ class _PostRideScreenState extends ConsumerState<PostRideScreen> {
                   // Action buttons
                   Column(
                     children: [
-                      // Export row: Save to Downloads + Share
+                      // FIT export row (primary): the format Strava's manual
+                      // upload tags as a Virtual Ride.
                       Row(
                         children: [
                           if (TcxFileManager.supportsDownloads) ...[
@@ -179,9 +182,9 @@ class _PostRideScreenState extends ConsumerState<PostRideScreen> {
                                 height: 48,
                                 child: FilledButton.icon(
                                   onPressed:
-                                      _busy ? null : () => _saveTcx(ride),
+                                      _busy ? null : () => _saveFit(ride),
                                   icon: Icon(
-                                      _exported
+                                      _fitExported
                                           ? Icons.check
                                           : Icons.download,
                                       size: 20),
@@ -189,7 +192,7 @@ class _PostRideScreenState extends ConsumerState<PostRideScreen> {
                                   // than overflow.
                                   label: const FittedBox(
                                     fit: BoxFit.scaleDown,
-                                    child: Text('Save TCX to Downloads'),
+                                    child: Text('Save FIT to Downloads'),
                                   ),
                                   style: FilledButton.styleFrom(
                                     backgroundColor: const Color(0xFF22D3EE),
@@ -207,9 +210,9 @@ class _PostRideScreenState extends ConsumerState<PostRideScreen> {
                                 height: 48,
                                 child: OutlinedButton.icon(
                                   onPressed:
-                                      _busy ? null : () => _shareTcx(ride),
+                                      _busy ? null : () => _shareFit(ride),
                                   icon: const Icon(Icons.ios_share, size: 20),
-                                  label: const Text('Share'),
+                                  label: const Text('Share FIT'),
                                   style: OutlinedButton.styleFrom(
                                     foregroundColor: Colors.white70,
                                     side:
@@ -227,12 +230,86 @@ class _PostRideScreenState extends ConsumerState<PostRideScreen> {
                                 height: 48,
                                 child: FilledButton.icon(
                                   onPressed:
-                                      _busy ? null : () => _shareTcx(ride),
+                                      _busy ? null : () => _shareFit(ride),
                                   icon: const Icon(Icons.ios_share, size: 20),
-                                  label: const Text('Share TCX File'),
+                                  label: const Text('Share FIT File'),
                                   style: FilledButton.styleFrom(
                                     backgroundColor: const Color(0xFF22D3EE),
                                     foregroundColor: Colors.black,
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(12)),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      // TCX export row (fallback): the proven path, always
+                      // one tap away in case a FIT upload is ever rejected.
+                      Row(
+                        children: [
+                          if (TcxFileManager.supportsDownloads) ...[
+                            Expanded(
+                              child: SizedBox(
+                                height: 48,
+                                child: OutlinedButton.icon(
+                                  onPressed:
+                                      _busy ? null : () => _saveTcx(ride),
+                                  icon: Icon(
+                                      _tcxExported
+                                          ? Icons.check
+                                          : Icons.download,
+                                      size: 20),
+                                  label: const FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text('Save TCX to Downloads'),
+                                  ),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white70,
+                                    side:
+                                        const BorderSide(color: Colors.white24),
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(12)),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (TcxFileManager.supportsShare) ...[
+                              const SizedBox(width: 12),
+                              SizedBox(
+                                height: 48,
+                                child: OutlinedButton.icon(
+                                  onPressed:
+                                      _busy ? null : () => _shareTcx(ride),
+                                  icon: const Icon(Icons.ios_share, size: 20),
+                                  label: const Text('Share TCX'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white70,
+                                    side:
+                                        const BorderSide(color: Colors.white24),
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(12)),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ] else
+                            Expanded(
+                              child: SizedBox(
+                                height: 48,
+                                child: OutlinedButton.icon(
+                                  onPressed:
+                                      _busy ? null : () => _shareTcx(ride),
+                                  icon: const Icon(Icons.ios_share, size: 20),
+                                  label: const Text('Share TCX File'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white70,
+                                    side:
+                                        const BorderSide(color: Colors.white24),
                                     shape: RoundedRectangleBorder(
                                         borderRadius:
                                             BorderRadius.circular(12)),
@@ -316,7 +393,7 @@ class _PostRideScreenState extends ConsumerState<PostRideScreen> {
     }
   }
 
-  /// Saves the session + TCX file once, records completion, and caches the
+  /// Saves the session + TCX/FIT files once, records completion, and caches the
   /// session id for subsequent operations (idempotent, including under
   /// concurrent callers: the in-flight future is memoized).
   Future<int?> _ensureSaved(ActiveRideState s) {
@@ -352,7 +429,7 @@ class _PostRideScreenState extends ConsumerState<PostRideScreen> {
     );
     _savedSessionId = await DatabaseService.insertSession(session);
 
-    // Persist the TCX file for future export from history.
+    // Persist the TCX + FIT files for future export from history.
     if (_savedSessionId != null && s.telemetry.isNotEmpty) {
       final startTime = now.subtract(Duration(seconds: s.elapsedSeconds));
       final tcx = TcxGenerator.generate(
@@ -362,6 +439,21 @@ class _PostRideScreenState extends ConsumerState<PostRideScreen> {
         totalTimeSeconds: s.elapsedSeconds,
       );
       await TcxFileManager.save(_savedSessionId!, tcx);
+
+      // FIT is best-effort: an encoder failure must never cost the rider the
+      // session or its TCX — the FIT actions simply don't appear.
+      try {
+        final fit = FitGenerator.generate(
+          startTime: startTime,
+          telemetry: s.telemetry,
+          totalDistanceM: s.totalDistanceKm * 1000,
+          totalTimeSeconds: s.elapsedSeconds,
+          elevationGainM: s.elevationGain,
+        );
+        await TcxFileManager.saveFit(_savedSessionId!, fit);
+      } catch (_) {
+        // The session and its TCX are already safe on disk.
+      }
     }
 
     // Completion tracking (§4): only a genuinely finished ride earns the
@@ -477,7 +569,7 @@ class _PostRideScreenState extends ConsumerState<PostRideScreen> {
   /// A ride with no telemetry (stopped during the countdown, trainer never
   /// connected) has no TCX to export.
   Future<bool> _hasTcx(int sessionId) async {
-    if (await TcxFileManager.exists(sessionId)) return true;
+    if (await TcxFileManager.hasTcx(sessionId)) return true;
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -487,6 +579,84 @@ class _PostRideScreenState extends ConsumerState<PostRideScreen> {
       );
     }
     return false;
+  }
+
+  /// FIT generation is best-effort at save time; a ride whose FIT failed
+  /// still has its TCX, so point the rider there.
+  Future<bool> _hasFit(int sessionId) async {
+    if (await TcxFileManager.hasFit(sessionId)) return true;
+    if (mounted) {
+      final tcxExists = await TcxFileManager.hasTcx(sessionId);
+      if (!mounted) return false;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(tcxExists
+              ? 'FIT export is not available for this ride — use the TCX buttons instead.'
+              : 'This ride recorded no data to export.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+    }
+    return false;
+  }
+
+  /// Save the ride (so the FIT exists on disk) and copy it into the
+  /// Downloads folder.
+  Future<void> _saveFit(ActiveRideState s) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final sessionId = await _ensureSaved(s);
+      if (sessionId == null) return;
+      if (!await _hasFit(sessionId)) return;
+
+      final path =
+          await TcxFileManager.exportFitToDownloads(sessionId, _exportName(s));
+      if (!mounted) return;
+      setState(() => _fitExported = true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Saved to $path'),
+          backgroundColor: Colors.green.shade700,
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Save failed: $e'),
+            backgroundColor: Colors.red.shade700,
+            duration: const Duration(seconds: 5),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _shareFit(ActiveRideState s) async {
+    if (_busy) return;
+    final origin = _shareOrigin();
+    setState(() => _busy = true);
+    try {
+      final sessionId = await _ensureSaved(s);
+      if (sessionId == null) return;
+      if (!await _hasFit(sessionId)) return;
+      await TcxFileManager.shareFit(sessionId, _exportName(s),
+          sharePositionOrigin: origin);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Share failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   /// Save the ride (so the TCX exists on disk) and copy it into the
@@ -500,9 +670,9 @@ class _PostRideScreenState extends ConsumerState<PostRideScreen> {
       if (!await _hasTcx(sessionId)) return;
 
       final path =
-          await TcxFileManager.exportToDownloads(sessionId, _exportName(s));
+          await TcxFileManager.exportTcxToDownloads(sessionId, _exportName(s));
       if (!mounted) return;
-      setState(() => _exported = true);
+      setState(() => _tcxExported = true);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Saved to $path'),
@@ -582,9 +752,9 @@ class _PostRideScreenState extends ConsumerState<PostRideScreen> {
 
     setState(() => _busy = true);
     try {
-      // Save/Share TCX may already have saved the session; the dialog
-      // promises permanent deletion, so actually delete it (and revert the
-      // completion badge / route best-time bump).
+      // Save/Share may already have saved the session; the dialog promises
+      // permanent deletion, so actually delete it (and revert the completion
+      // badge / route best-time bump).
       if (_savedSessionId != null) {
         await DatabaseService.deleteSession(_savedSessionId!);
         await TcxFileManager.delete(_savedSessionId!);

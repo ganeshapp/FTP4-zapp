@@ -96,14 +96,19 @@ A heart-rate sensor is **entirely optional** — it never gates a ride, and the 
 
 ### Export your rides
 
-Every ride is written as a TCX file with watts, cadence, HR, and the virtual GPS track when a route was used. From the post-ride summary or any history row you can:
+Every ride is written in **two formats**, both with watts, cadence, HR, and the virtual GPS track when a route was used:
+
+- **FIT** (recommended) — carries `sport = cycling` + `sub_sport = virtual_activity`, so Strava's "Upload activity → File" lands it as a **Virtual Ride** with no manual editing
+- **TCX** — the proven fallback; TCX cannot say "virtual", so Strava imports it as a plain Ride, but it will always work if a FIT upload is ever rejected
+
+From the post-ride summary (FIT buttons first, TCX right below) or any history row (each format's actions appear when its file exists) you can:
 
 - **Save to Downloads** — the file lands in your phone's real `Download` folder (or `~/Downloads` on macOS/Linux), where any file manager can see it
 - **Share** — hand the file straight to another app: mail, Drive, Files, a chat
 
 iOS has no user-visible Downloads folder, so there the share sheet is the only way out and the app offers Share alone. Linux is the mirror image: it has no share sheet, so only Save to Downloads is offered there.
 
-Import the TCX manually wherever you keep your training log — Strava's "Upload activity → File" accepts it as is.
+Import the file manually wherever you keep your training log — Strava's "Upload activity → File" accepts both as is.
 
 ## Building from Source
 
