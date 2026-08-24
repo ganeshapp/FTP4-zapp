@@ -38,7 +38,9 @@ jobs:
       - run: flutter build apk --split-per-abi --release
       - name: Verify signing certificate
         run: |
-          CERT=$($ANDROID_HOME/build-tools/*/apksigner verify --print-certs build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep 'SHA-256 digest' | head -1)
+          # Runners carry several build-tools versions; take the newest apksigner.
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          CERT=$("$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep 'SHA-256 digest' | head -1)
           echo "$CERT"
           case "$CERT" in *"Android Debug"*) echo "refusing to release a debug-signed APK" >&2; exit 1;; esac
           echo "$CERT" | grep -q '3342265b3f3415c265a2e466587b8973fde634c5c786471850aa072be540b320' || { echo "APK is not signed with the FTP4 release keystore" >&2; exit 1; }
