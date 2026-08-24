@@ -121,6 +121,18 @@ flutter build linux --release                 # Linux (needs ninja-build, libgtk
 
 Requires Android 7.0 (API 24)+ / macOS 10.15+.
 
+## Release Signing (Android)
+
+Release APKs are signed with a dedicated keystore so an installed FTP4 always
+updates in place — an APK signed with any other key (including a machine's
+debug key) cannot update the app and forces an uninstall.
+
+- `android/key.properties` and `android/app/ftp4-release.jks` are gitignored;
+  without them a build falls back to debug signing (fine for `flutter run`).
+- CI restores the same keystore from repo secrets (`FTP4_KEYSTORE_BASE64`,
+  `FTP4_KEYSTORE_PASSWORD`) and refuses to publish an APK signed with
+  anything else.
+
 ## Tech Stack
 
 - **Framework:** Flutter (Dart), Riverpod state management

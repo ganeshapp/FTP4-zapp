@@ -59,7 +59,7 @@ class AboutScreen extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                'v1.2.0',
+                'v1.2.1',
                 style: GoogleFonts.inter(
                   fontSize: 13,
                   color: Colors.white24,
